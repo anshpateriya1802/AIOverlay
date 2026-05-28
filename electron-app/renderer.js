@@ -13,12 +13,20 @@ const clearBtn = document.getElementById('clear-btn');
 const loadingIndicator = document.getElementById('loading-indicator');
 const loadingText = document.getElementById('loading-text');
 
+// Settings UI
+const settingsBtn = document.getElementById('settings-btn');
+const settingsPanel = document.getElementById('settings-panel');
+const audioInputSelect = document.getElementById('audio-input');
+const audioOutputSelect = document.getElementById('audio-output');
+const audioVolumeSlider = document.getElementById('audio-volume');
+const audioLevelBar = document.getElementById('audio-level-bar');
+
 // ─── Audio config ────────────────────────────────────────────────────
-const END_PAUSE_MS = 1100;
-const MIN_UTTERANCE_SEC = 0.45;
-const MAX_UTTERANCE_SEC = 55;
-const SPEECH_PEAK = 0.0025;
-const SILENCE_PEAK = 0.0016;
+const END_PAUSE_MS = 800;
+const MIN_UTTERANCE_SEC = 0.3;
+const MAX_UTTERANCE_SEC = 30;
+const SPEECH_PEAK = 0.006;
+const SILENCE_PEAK = 0.003;
 
 function peakAbs(samples) {
   let m = 0;
@@ -184,17 +192,60 @@ async function initSTT() {
 
 async function startRecording() {
   try {
-    mediaStream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true },
-    });
-    audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    if (mediaStream) {
+      mediaStream.getTracks().forEach(t => t.stop());
+    }
+
+    const constraints = {
+      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true }
+    };
+    
+    const selectedInput = audioInputSelect.value;
+    if (selectedInput && selectedInput !== 'default') {
+      constraints.audio.deviceId = { exact: selectedInput };
+    }
+
+    mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+    
+    // Use an HTML Audio element for reliable playback routing to the earphones
+    if (!window.playbackAudio) {
+      window.playbackAudio = new Audio();
+      window.playbackAudio.autoplay = true;
+    }
+    window.playbackAudio.srcObject = mediaStream;
+    window.playbackAudio.volume = parseFloat(audioVolumeSlider.value);
+    
+    if (typeof window.playbackAudio.setSinkId === 'function' && audioOutputSelect.value && audioOutputSelect.value !== 'default') {
+      try {
+        await window.playbackAudio.setSinkId(audioOutputSelect.value);
+      } catch (e) {
+        console.warn('Audio element setSinkId failed:', e);
+      }
+    }
+    window.playbackAudio.play().catch(e => console.warn('Autoplay prevented:', e));
+    
+    // Check if audioContext needs to be created or can be reused
+    if (!audioContext || audioContext.state === 'closed') {
+      audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    }
     if (audioContext.state === 'suspended') await audioContext.resume();
+
+    if (window.currentSource) window.currentSource.disconnect();
+    if (window.currentScriptProcessor) window.currentScriptProcessor.disconnect();
+    if (window.currentMute) window.currentMute.disconnect();
 
     const source = audioContext.createMediaStreamSource(mediaStream);
     const bufferSize = 4096;
     scriptProcessor = audioContext.createScriptProcessor(bufferSize, 1, 1);
+    
+    // Mute the AudioContext path completely so it doesn't duplicate the HTML Audio element
     const mute = audioContext.createGain();
-    mute.gain.value = 0;
+    mute.gain.value = 0; 
+    
+    window.currentSource = source;
+    window.currentScriptProcessor = scriptProcessor;
+    window.currentMute = mute;
+    
     source.connect(scriptProcessor);
     scriptProcessor.connect(mute);
     mute.connect(audioContext.destination);
@@ -209,6 +260,16 @@ async function startRecording() {
       const inputData = e.inputBuffer.getChannelData(0);
       const copy = new Float32Array(inputData);
       const peak = peakAbs(inputData);
+
+      if (audioLevelBar) {
+        let pct = Math.min(100, (peak / 0.1) * 100);
+        audioLevelBar.style.width = pct + '%';
+        if (peak >= SPEECH_PEAK) {
+          audioLevelBar.style.background = '#22c55e';
+        } else {
+          audioLevelBar.style.background = '#71717a';
+        }
+      }
 
       if (!speechActive) {
         if (peak >= SPEECH_PEAK) { speechActive = true; silenceMs = 0; utteranceChunks = [copy]; }
@@ -317,6 +378,76 @@ clearBtn.addEventListener('click', () => {
 // Listen for Cmd+Shift+S trigger from main process
 window.electronAPI.onTriggerCapture(() => {
   startCapture();
+});
+
+// ─── Audio Settings UI ───────────────────────────────────────────────
+let currentGainNode = null;
+let devicesPopulated = false;
+
+async function populateAudioDevices() {
+  try {
+    // Request initial permission to get proper device labels
+    await navigator.mediaDevices.getUserMedia({ audio: true }).then(s => s.getTracks().forEach(t => t.stop())).catch(() => {});
+    
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    
+    const currentInput = audioInputSelect.value;
+    const currentOutput = audioOutputSelect.value;
+    
+    audioInputSelect.innerHTML = '<option value="default">Default</option>';
+    audioOutputSelect.innerHTML = '<option value="default">Default</option>';
+    
+    devices.forEach(device => {
+      if (device.kind === 'audioinput' && device.deviceId !== 'default') {
+        const option = document.createElement('option');
+        option.value = device.deviceId;
+        option.text = device.label || `Microphone ${device.deviceId.slice(0, 5)}...`;
+        audioInputSelect.appendChild(option);
+      } else if (device.kind === 'audiooutput' && device.deviceId !== 'default') {
+        const option = document.createElement('option');
+        option.value = device.deviceId;
+        option.text = device.label || `Speaker ${device.deviceId.slice(0, 5)}...`;
+        audioOutputSelect.appendChild(option);
+      }
+    });
+
+    if (currentInput) audioInputSelect.value = currentInput;
+    if (currentOutput) audioOutputSelect.value = currentOutput;
+    
+    devicesPopulated = true;
+  } catch (e) {
+    console.error('Error enumerating devices:', e);
+  }
+}
+
+settingsBtn.addEventListener('click', async () => {
+  if (settingsPanel.classList.contains('active')) {
+    settingsPanel.classList.remove('active');
+  } else {
+    if (!devicesPopulated) await populateAudioDevices();
+    settingsPanel.classList.add('active');
+  }
+});
+
+audioInputSelect.addEventListener('change', () => {
+  if (isCapturing) return; // Don't restart during screen capture
+  startRecording();
+});
+
+audioOutputSelect.addEventListener('change', async () => {
+  if (window.playbackAudio && typeof window.playbackAudio.setSinkId === 'function') {
+    try {
+      await window.playbackAudio.setSinkId(audioOutputSelect.value);
+    } catch (e) {
+      console.error('Error setting sink ID:', e);
+    }
+  }
+});
+
+audioVolumeSlider.addEventListener('input', () => {
+  if (window.playbackAudio) {
+    window.playbackAudio.volume = parseFloat(audioVolumeSlider.value);
+  }
 });
 
 document.body.addEventListener('click', async () => {
