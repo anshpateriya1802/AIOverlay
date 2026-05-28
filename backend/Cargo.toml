@@ -1,0 +1,13 @@
+[package]
+name = "silentguide-backend"
+version = "0.1.0"
+edition = "2021"
+description = "Local-first STT and LLM backend for SilentGuide"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+cpal = "0.15"
+whisper-rs = "0.10"
+hound = "3.5" # For debugging/saving audio if needed (optional)
