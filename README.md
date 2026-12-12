@@ -1,6 +1,6 @@
 # SilentGuide / AIOverlay
 
-SilentGuide is an Electron desktop overlay that combines live audio transcription with AI-generated answers and screen-question analysis. It is designed for macOS but may run on Windows or Linux with platform-specific permission and audio limitations.
+SilentGuide is an Electron desktop overlay that combines live audio transcription with AI-generated answers and screen-question analysis. The Electron app is the primary application. macOS is the most recently exercised platform; Windows and Linux instructions are included, but overlay, permissions, and system-audio behavior can vary by OS and desktop environment.
 
 ## Features
 
@@ -9,7 +9,7 @@ SilentGuide is an Electron desktop overlay that combines live audio transcriptio
 - WebGPU transcription with an automatic WASM fallback
 - OpenCode, Gemini, OpenAI, or OpenRouter text and vision responses with fallback
 - Screen capture and screenshot analysis
-- Selectable microphone or BlackHole system-audio input
+- Selectable microphone or OS-provided/virtual loopback input (BlackHole on macOS)
 - Listening remains paused until an audio input is explicitly selected and resumed
 - Conversation history limited to the latest 10 messages
 - Global shortcuts for hide/show and screen capture
@@ -29,52 +29,82 @@ SilentGuide is an Electron desktop overlay that combines live audio transcriptio
 - `backend_python/` - Experimental Python workspace; no source entry point is currently present
 - `plan.md` - Implementation status and project goals
 
-## Prerequisites
+## Platform support and prerequisites
+
+The instructions below run the Electron app from source; this repository does not currently define a packaged installer or a production build command.
+
+All platforms need:
+
+- [Node.js 18 or newer](https://nodejs.org/) with npm
+- An internet connection for dependency installation and the first local Whisper model download
+- At least one configured AI provider API key for generated answers (local transcription can run without an AI key)
+- Microphone/audio-input permission for the selected input
+
+### Windows
+
+- Use a Windows version supported by the installed Electron release.
+- Allow desktop apps to access the microphone in **Settings > Privacy & security > Microphone**.
+- Meeting/system audio requires an input device exposed to Windows, such as **Stereo Mix** when the sound driver provides it, or a virtual audio routing device. SilentGuide does not implement native Windows WASAPI loopback capture.
+- Global shortcuts may conflict with Windows or other apps; change them in SilentGuide Settings if needed.
 
 ### macOS
 
-Install:
+- Allow SilentGuide/Electron microphone access. macOS uses the microphone permission category for audio inputs, including BlackHole.
+- Screen capture prompts for **Screen Recording** permission (the exact System Settings name can vary by macOS version).
+- For meeting/system audio, install [BlackHole 2ch](https://existential.audio/blackhole/) and configure a Multi-Output Device as described in [Audio setup](#audio-setup).
 
-- macOS
-- Node.js 18 or newer
-- npm
-- Microphone and screen-recording permissions
+### Linux
 
-Optional for meeting-audio capture:
-
-- [BlackHole](https://existential.audio/blackhole/)
-- A macOS Multi-Output Device that sends sound to both speakers and BlackHole
-
-### Windows or Linux
-
-Install:
-
-- Node.js 18 or newer
-- npm
-
-The audio-device and desktop-capture behavior may differ from macOS. The app is primarily configured and tested for macOS.
+- Use a Linux distribution and desktop environment supported by the installed Electron release.
+- Install the distro equivalents of Electron's GTK 3, NSS, GBM, ALSA, X11/XCB, XSS, XTST, and XKBCommon runtime libraries.
+- Audio access depends on ALSA, PulseAudio, or PipeWire permissions and device configuration.
+- X11 generally offers the most predictable overlay behavior. Under Wayland, the compositor may restrict global shortcuts, always-on-top, click-through, window positioning, or screen capture. Screen capture may require `xdg-desktop-portal` and PipeWire.
+- Electron window transparency may be limited by Wayland/compositor support; use X11 if the transparency slider has no visible effect.
 
 ## Installation
 
-Open a terminal in the repository root:
+If you have not already cloned the repository:
 
 ```bash
-cd /Users/anshpateriya/Documents/android_Studio/AIOverlay/electron-app
-npm install
+git clone https://github.com/anshpateriya1802/AIOverlay.git
+cd AIOverlay
 ```
 
-Dependencies are already listed in `package.json`, so `npm install` restores or updates the Electron app dependencies.
+From the repository root, install the Electron app's locked dependencies on Windows, macOS, or Linux:
+
+```text
+cd electron-app
+npm ci
+```
+
+If you intentionally change dependencies, use `npm install` and commit the updated `package-lock.json`. The Electron app and its `package.json` are inside `electron-app/`; running npm from the repository root is not the app setup.
 
 ## API configuration
 
-Copy the example environment file if needed:
+Create `electron-app/.env` from the example once. If `.env` already exists, do not overwrite it:
 
-```bash
-cd /Users/anshpateriya/Documents/android_Studio/AIOverlay/electron-app
+PowerShell:
+
+```powershell
+cd electron-app
+Copy-Item .env.example .env
+```
+
+Command Prompt:
+
+```bat
+cd electron-app
+copy .env.example .env
+```
+
+macOS or Linux:
+
+```sh
+cd electron-app
 cp .env.example .env
 ```
 
-Edit `.env` and replace the placeholder values:
+Edit `electron-app/.env` with a text editor. Replace placeholder values for providers you use and remove or leave blank the unused provider keys. Do not copy real keys into source files, screenshots, issue reports, or chat messages.
 
 ```dotenv
 OPENCODE_API_KEY=your_opencode_console_api_key_here
@@ -103,13 +133,13 @@ Provider settings:
 - `OPENCODE_MODEL` sets the OpenCode model (default `gpt-6-luna`).
 - `OPENCODE_VISION_MODEL` optionally selects a separate model for screenshot analysis.
 - `OPENCODE_BASE_URL` defaults to `https://opencode.ai/inference/openai/v1`; for OpenCode Go use `https://opencode.ai/inference/go/openai/v1`.
-- `GEMINI_API_KEY` enables Google Gemini.
+- `GEMINI_API_KEY` enables Google Gemini. Create a key in [Google AI Studio](https://aistudio.google.com/apikey).
 - `GEMINI_MODEL` sets a comma-separated Gemini text-model fallback list.
 - `GEMINI_VISION_MODEL` sets a comma-separated Gemini screenshot-model fallback list.
-- `OPENAI_API_KEY` enables OpenAI or an OpenAI-compatible API.
+- `OPENAI_API_KEY` enables OpenAI or an OpenAI-compatible API. Create a key at [OpenAI API keys](https://platform.openai.com/api-keys).
 - `OPENAI_MODEL` sets the OpenAI text model.
 - `OPENAI_BASE_URL` optionally overrides the OpenAI-compatible API URL.
-- `OPENROUTER_API_KEY` enables OpenRouter.
+- `OPENROUTER_API_KEY` enables OpenRouter. Create a key at [OpenRouter Keys](https://openrouter.ai/settings/keys).
 - `OPENROUTER_MODEL` sets the ordered text-model fallback list: NVIDIA Nemotron 3 Ultra (free) first, then Meta Muse Ember 1.1 (free).
 - `OPENROUTER_VISION_MODEL` sets the OpenRouter screenshot model. Screenshots use Muse Ember because Nemotron 3 Ultra is text-only; if Muse is unavailable, the app tries the next configured provider.
 - `LLM_PROVIDER` accepts a comma-separated provider order using `openrouter`, `opencode`, `gemini`, and `openai`. Providers without configured keys are skipped.
@@ -131,48 +161,54 @@ At least one provider key must be configured for AI text or vision responses.
 
 ## Running the app
 
-Start the Electron application:
+Start the Electron application from `electron-app/` on Windows, macOS, or Linux:
 
-```bash
-cd /Users/anshpateriya/Documents/android_Studio/AIOverlay/electron-app
+```text
+cd electron-app
 npm start
 ```
 
-The app opens as an overlay window and remains running until it is quit.
+The app opens as an overlay window and remains running until it is quit. Keep the terminal open to see startup and provider logs. `npm start` is the available development run command; there is no installer/build script yet.
 
-Stop it with:
+Stop it with **Ctrl+C** in the terminal on any platform, or use the app's **×** button. On macOS, **Cmd+Q** also quits.
 
-- `Control+C` in the terminal
-- `Cmd+Q` on macOS
-- Closing the Electron process
+## OS permissions
 
-## macOS permissions
+### Windows
 
-On the first run, macOS may request microphone access so Electron can enumerate and open audio input devices. SilentGuide starts paused and does not stream audio until you select an input and press **Resume**.
+1. Open **Settings > Privacy & security > Microphone**.
+2. Enable microphone access and **Let desktop apps access your microphone**.
+3. If audio input is missing, check Windows sound input settings and the device driver's privacy or control panel.
+4. For screen capture, allow desktop-app capture if your Windows version or security software prompts for it.
 
-1. Open **System Settings**.
-2. Open **Privacy & Security**.
-3. Grant **Microphone** access to Electron or Visual Studio Code when prompted.
-4. Grant **Screen Recording** access on the first screen-capture attempt.
-5. Restart the app after changing system permissions.
+### macOS
 
-If screen capture cannot start:
+On first launch, macOS may request microphone access so Electron can enumerate and open audio-input devices. SilentGuide starts paused and does not stream until you select an input and press **Resume**.
 
-1. Open **System Settings > Privacy & Security > Screen Recording**.
-2. Enable the Electron app.
-3. Quit and restart the app.
+1. Open **System Settings > Privacy & Security > Microphone** and allow Electron/SilentGuide (or the terminal/editor used to launch it, if macOS attributes the request there).
+2. Grant **Screen Recording** permission when the first screen capture prompts for it. The setting name may differ on newer macOS releases.
+3. Quit and restart the app after changing permissions.
+
+If screen capture fails, revisit **System Settings > Privacy & Security > Screen Recording**, enable the app that macOS lists, and restart SilentGuide.
+
+### Linux
+
+- Confirm the user session can access the selected audio device through the active ALSA, PulseAudio, or PipeWire setup. Log out and back in if you change device-group membership.
+- On Wayland, install and enable the desktop's `xdg-desktop-portal` implementation and PipeWire if screen capture prompts for portal access.
+- If the overlay behaves incorrectly under Wayland, try an X11 session where available. Compositor restrictions are not always overrideable by Electron.
 
 ## Audio setup
 
 The app loads the `Xenova/whisper-tiny.en` model for local speech recognition. It tries WebGPU first and falls back to WASM if WebGPU is unavailable.
 
-To transcribe your own microphone:
+### Microphone input (all platforms)
 
 1. Open the gear/settings panel in the overlay.
-2. Select a physical microphone or **Default microphone**.
+2. Select a physical microphone or **Default microphone** under **In**.
 3. Press **Resume** to start capture.
+4. Check the **Level** meter; it should move while audio reaches the selected input.
 
-To transcribe meeting or system audio on macOS:
+### macOS system/meeting audio
 
 1. Install [BlackHole 2ch](https://existential.audio/blackhole/).
 2. Open **Audio MIDI Setup**.
@@ -186,13 +222,34 @@ This routes system output into the local Whisper pipeline; it captures desktop a
 
 If the level meter stays flat, confirm BlackHole is checked as an active device inside **Audio MIDI Setup > Multi-Output Device**, that macOS or Meet is outputting to that Multi-Output Device, and that **BlackHole 2ch** is selected as SilentGuide's input. SilentGuide does not fall back to the physical microphone if BlackHole fails.
 
+### Windows system/meeting audio
+
+SilentGuide uses a selected Windows audio input; it does not currently use native WASAPI loopback capture. To capture system/meeting output:
+
+1. Open **Settings > System > Sound > More sound settings > Recording**. If **Stereo Mix** is listed, enable it (including **Show Disabled Devices** if needed), select it as SilentGuide's **In** input, and press **Resume**.
+2. If Stereo Mix is unavailable, install and configure a virtual routing tool such as [VB-CABLE](https://vb-audio.com/Cable/) or [VoiceMeeter](https://vb-audio.com/Voicemeeter/).
+3. Route Meet's speaker output to the virtual playback input and select its corresponding recording input in SilentGuide (for VB-CABLE these are typically **CABLE Input** and **CABLE Output**, respectively).
+4. Configure the virtual mixer or Windows **Listen to this device** option to monitor the meeting on headphones if needed. Confirm the **Level** meter moves during remote audio.
+
+The exact routing steps depend on the driver or virtual mixer. Do not select your physical microphone if you want to avoid capturing your own voice.
+
+### Linux system/meeting audio
+
+With PulseAudio or PipeWire, a device named **Monitor of ...** or **Monitor Source** may be available for the output device:
+
+1. In your desktop sound settings or `pavucontrol`, set the meeting's output to the device you want to monitor.
+2. Select that device's monitor source under SilentGuide **In** and press **Resume**.
+3. Confirm the **Level** meter moves during remote audio.
+
+If no monitor source is listed, configure a PipeWire/PulseAudio loopback source using your distribution's audio tools. Device and portal names differ by distribution and desktop environment. SilentGuide captures the selected input only; it does not silently fall back to your physical microphone.
+
 ## Controls
 
 ### Buttons
 
 - **Capture & Solve** - Hides the overlay briefly, captures the screen, and asks the configured vision provider to solve visible questions.
 - **Trash** - Clears the visible session messages and conversation history.
-- **Gear** - Opens the audio input, output, and volume settings.
+- **Gear** - Opens shortcuts, resume context, audio input/output, volume, and transparency settings.
 - **Transparency** - Settings slider adjusts the overlay from 0% to 80% transparency (higher is more transparent); the value is saved for future launches.
 - **Minus** - Minimizes the SilentGuide panel until it is shown again.
 - **×** - Quits SilentGuide and stops the application.
@@ -228,42 +285,56 @@ Both custom shortcuts are stored in the Electron user-data directory and remain 
 
 ## Testing and validation
 
-The package does not currently define an automated test script.
+There is no automated test suite yet, and `npm test` is currently a placeholder that exits with an error. For syntax smoke checks, run these from the repository root:
 
-```bash
-npm start
+```text
+node --check electron-app/index.js
+node --check electron-app/preload.js
 ```
 
-Basic smoke test:
+The renderer is an ES module. For an additional syntax check, use a macOS/Linux shell:
 
-1. Start the app.
+```sh
+node --input-type=module --check < electron-app/renderer.js
+```
+
+Or use Windows PowerShell:
+
+```powershell
+Get-Content .\electron-app\renderer.js -Raw | node --input-type=module --check
+```
+
+Basic manual smoke test on Windows, macOS, or Linux:
+
+1. Start the app with `cd electron-app` followed by `npm start`.
 2. Confirm the overlay appears.
-3. Confirm the status changes to `Listening`.
-4. Speak into the selected input and confirm transcription appears.
-5. Test `Cmd+Shift+S` / `Ctrl+Shift+S`.
-6. Grant screen-recording permission if prompted.
-7. Confirm a screenshot answer appears.
-8. Test hide/show and clear-session behavior.
+3. Open Settings, select the intended audio input, and press **Resume**.
+4. Confirm the **Level** meter moves and speech transcription appears. For system audio, follow the OS-specific routing steps above.
+5. Test the screen-capture shortcut (`Cmd+Shift+S` on macOS, `Ctrl+Shift+S` on Windows/Linux), and grant screen-capture permission if prompted.
+6. Confirm a screenshot answer appears with a valid vision provider configured.
+7. Test pause/resume, hide/show, transparency, resume context, and clearing the session.
 
-To check a configured Gemini key directly:
+To check a Gemini API key configured in `electron-app/.env`:
 
-```bash
-cd /Users/anshpateriya/Documents/android_Studio/AIOverlay/electron-app
+```sh
+cd electron-app
 node test-gemini.js
 ```
 
-Do not leave real keys in test scripts or commit them to source control.
+The check reads `GEMINI_API_KEY` from `.env` and sends it in an HTTP header. Never hard-code API keys in scripts or commit them to source control. If a key has been committed or otherwise exposed, revoke it and create a replacement.
 
 ## Experimental Rust backend
 
-The `backend/` directory contains an experimental Rust audio pipeline. It requires a compatible Rust toolchain and an audio input device.
+The `backend/` directory contains an experimental Rust audio-input scaffold; it is not the Electron app's backend or launch path. It requires a stable Rust toolchain, Cargo, CMake, and an available default audio input. Native audio/build dependencies vary by OS:
 
-```bash
-cd /Users/anshpateriya/Documents/android_Studio/AIOverlay/backend
+```text
+cd backend
 cargo run
 ```
 
-This backend is not currently the main application entry point. It expects local Whisper model setup and a loopback device such as BlackHole before full transcription can work.
+On macOS, install the Xcode Command Line Tools. On Windows, install the Visual Studio C++ build tools if a native crate requires them. On Debian/Ubuntu Linux, install the Rust build tools, pkg-config, and ALSA development headers (package names vary by release). Other Linux distributions need equivalent audio development libraries.
+
+The current Rust source opens the OS default input, accumulates samples, and reports their count. Whisper model loading and transcription are commented out; it does not yet select BlackHole or provide complete transcription. The `backend_python/` directory has no runnable Python entry point.
 
 ## Troubleshooting
 
@@ -276,7 +347,7 @@ This backend is not currently the main application entry point. It expects local
 
 ### Whisper does not start
 
-- Confirm microphone permission is granted.
+- Confirm microphone/audio-input permission is granted for desktop apps.
 - Select a valid input device in the gear/settings panel.
 - Wait for the Whisper model download on the first run.
 - Use a network connection for the initial model download.
@@ -284,29 +355,43 @@ This backend is not currently the main application entry point. It expects local
 
 ### Google Meet audio is not transcribed
 
-- Install BlackHole 2ch and make sure it appears in the SilentGuide **In** selector.
-- Route Google Meet's speaker output to a macOS Multi-Output Device that includes BlackHole and your headphones or speakers.
-- Select **BlackHole 2ch** in SilentGuide and press **Resume**; the level meter should move when remote audio plays.
-- Keep your physical microphone selected in Google Meet. SilentGuide remains paused until you resume and captures only the selected input.
+- **macOS:** Use a Multi-Output Device containing BlackHole and your speakers/headphones. Set it as macOS or Meet output, select **BlackHole 2ch** as SilentGuide **In**, then press **Resume**.
+- **Windows:** Use Stereo Mix if available, or configure a virtual audio cable/mixer to route Meet output to a recording input; select that input in SilentGuide.
+- **Linux:** Select the PulseAudio/PipeWire monitor source corresponding to the output device used by Meet.
+- On every platform, check that the **Level** meter responds to remote audio. SilentGuide captures only the selected input; it does not fall back to your physical microphone.
+- BlackHole, Stereo Mix, virtual cables, and monitor sources capture routed desktop output, not exclusively Meet. Keep Meet's microphone set to the intended microphone and obtain any consent required for transcription.
 
 ### The overlay is missing
 
-- Try `Cmd+Shift+H` / `Ctrl+Shift+H`.
+- Try `Cmd+Shift+H` on macOS or `Ctrl+Shift+H` on Windows/Linux.
 - Confirm the Electron process is running.
 - Quit and restart the app.
 
 ### The app cannot capture the screen
 
-- Grant Screen Recording permission in macOS Privacy & Security settings.
-- Restart Electron after granting permission.
+- **macOS:** Grant Screen Recording permission in System Settings > Privacy & Security and restart Electron.
+- **Windows:** Check Windows privacy/security settings and any organizational screen-capture restrictions.
+- **Linux:** On Wayland, install/configure the desktop portal and PipeWire; try an X11 session if the compositor prevents capture.
 - Verify that another Electron window is not blocking capture.
+
+### Global shortcuts do not work
+
+- Check for a shortcut conflict with the OS or another app; set a different combination in SilentGuide Settings.
+- Under Linux Wayland, global shortcuts may be managed exclusively by the compositor. Use an X11 session if the shortcut cannot be registered.
 
 ### Electron dependencies fail to install
 
-```bash
-cd /Users/anshpateriya/Documents/android_Studio/AIOverlay/electron-app
+```sh
+cd electron-app
 npm ci
 npm start
 ```
 
-Do not delete `node_modules` as an alternative to diagnosing dependency errors in unrelated work unless a clean dependency reinstall is required.
+If installation reports a missing native system library, install the matching dependency for your OS/distribution and retry. Do not delete `node_modules` unless a clean dependency reinstall is actually needed.
+
+### AI responses fail
+
+- Confirm at least one provider API key is set in `electron-app/.env` and is valid.
+- Replace all example placeholder values; a placeholder is not a usable key.
+- Check provider quota, model access, and the terminal/Electron console error.
+- Set `LLM_PROVIDER` to a comma-separated order of configured providers if you need to change fallback order.
