@@ -15,11 +15,24 @@ const loadingText = document.getElementById('loading-text');
 
 // Settings UI
 const settingsBtn = document.getElementById('settings-btn');
+const minimizeBtn = document.getElementById('minimize-btn');
+const closeBtn = document.getElementById('close-btn');
 const settingsPanel = document.getElementById('settings-panel');
 const audioInputSelect = document.getElementById('audio-input');
 const audioOutputSelect = document.getElementById('audio-output');
 const audioVolumeSlider = document.getElementById('audio-volume');
+const transparencySlider = document.getElementById('transparency-slider');
+const transparencyValue = document.getElementById('transparency-value');
+const transparencyError = document.getElementById('transparency-error');
+const audioInputError = document.getElementById('audio-input-error');
 const audioLevelBar = document.getElementById('audio-level-bar');
+const minimizeShortcutInput = document.getElementById('minimize-shortcut');
+const shortcutError = document.getElementById('shortcut-error');
+const pauseShortcutInput = document.getElementById('pause-shortcut');
+const pauseShortcutError = document.getElementById('pause-shortcut-error');
+const chooseResumeBtn = document.getElementById('choose-resume-btn');
+const removeResumeBtn = document.getElementById('remove-resume-btn');
+const resumeStatus = document.getElementById('resume-status');
 
 // ─── Audio config ────────────────────────────────────────────────────
 const END_PAUSE_MS = 800;
@@ -27,6 +40,30 @@ const MIN_UTTERANCE_SEC = 0.3;
 const MAX_UTTERANCE_SEC = 30;
 const SPEECH_PEAK = 0.006;
 const SILENCE_PEAK = 0.003;
+const LOOPBACK_SPEECH_PEAK = 0.0015;
+const LOOPBACK_SILENCE_PEAK = 0.00075;
+const AUDIO_INPUT_STORAGE_KEY = 'silentguide-audio-input';
+const AUDIO_LOOPBACK_STORAGE_KEY = 'silentguide-audio-loopback';
+
+function isBlackHoleInputSelected() {
+  const label = audioInputSelect.selectedOptions[0]?.textContent || '';
+  return /blackhole/i.test(label) || localStorage.getItem(AUDIO_LOOPBACK_STORAGE_KEY) === 'true';
+}
+
+function saveAudioInputSelection() {
+  const selectedInput = audioInputSelect.value;
+  const label = audioInputSelect.selectedOptions[0]?.textContent || '';
+  if (selectedInput) {
+    localStorage.setItem(AUDIO_INPUT_STORAGE_KEY, selectedInput);
+  } else {
+    localStorage.removeItem(AUDIO_INPUT_STORAGE_KEY);
+  }
+  if (/blackhole/i.test(label)) {
+    localStorage.setItem(AUDIO_LOOPBACK_STORAGE_KEY, 'true');
+  } else {
+    localStorage.removeItem(AUDIO_LOOPBACK_STORAGE_KEY);
+  }
+}
 
 function peakAbs(samples) {
   let m = 0;
@@ -35,6 +72,18 @@ function peakAbs(samples) {
     if (a > m) m = a;
   }
   return m;
+}
+
+function mixAudioToMono(inputBuffer) {
+  const channelCount = inputBuffer.numberOfChannels;
+  const samples = new Float32Array(inputBuffer.length);
+  for (let channel = 0; channel < channelCount; channel++) {
+    const channelData = inputBuffer.getChannelData(channel);
+    for (let i = 0; i < channelData.length; i++) {
+      samples[i] += channelData[i] / channelCount;
+    }
+  }
+  return samples;
 }
 
 // ─── UI Helpers ──────────────────────────────────────────────────────
@@ -104,19 +153,25 @@ function addMessage(text, type) {
 
 // ─── Audio pipeline (existing — resampling + Whisper) ────────────────
 
-function resampleTo16k(float32, sourceSampleRate) {
+async function resampleTo16k(float32, sourceSampleRate) {
   if (sourceSampleRate === 16000) return Float32Array.from(float32);
-  const ratio = sourceSampleRate / 16000;
-  const outLength = Math.round(float32.length / ratio);
-  const out = new Float32Array(outLength);
-  for (let i = 0; i < outLength; i++) {
-    const x = i * ratio;
-    const x0 = Math.floor(x);
-    const x1 = Math.min(x0 + 1, float32.length - 1);
-    const t = x - x0;
-    out[i] = float32[x0] * (1 - t) + float32[x1] * t;
-  }
-  return out;
+
+  const offlineCtx = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(
+    1,
+    Math.ceil(float32.length * 16000 / sourceSampleRate),
+    16000
+  );
+
+  const buffer = offlineCtx.createBuffer(1, float32.length, sourceSampleRate);
+  buffer.copyToChannel(float32, 0);
+
+  const source = offlineCtx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(offlineCtx.destination);
+  source.start(0);
+
+  const renderedBuffer = await offlineCtx.startRendering();
+  return renderedBuffer.getChannelData(0);
 }
 
 function mergeChunks(chunks) {
@@ -132,6 +187,8 @@ let transcriber;
 let audioContext;
 let scriptProcessor;
 let mediaStream;
+let listeningPaused = true;
+const pauseBtn = document.getElementById('pause-btn');
 
 async function loadTranscriber() {
   try {
@@ -160,17 +217,42 @@ async function drainUtteranceQueue() {
 }
 
 async function transcribeAndRespond(merged) {
+  if (listeningPaused) return;
   const sampleRate = audioContext.sampleRate;
   const sec = merged.length / sampleRate;
   console.log(`[STT] Utterance ${sec.toFixed(2)}s @ ${sampleRate} Hz`);
   if (peakAbs(merged) < 0.0004) return;
 
-  const data16k = resampleTo16k(merged, sampleRate);
+  let data16k = await resampleTo16k(merged, sampleRate);
+
+  // Remove DC offset (digital hum) which can corrupt Whisper
+  let sum = 0;
+  for (let i = 0; i < data16k.length; i++) {
+    sum += data16k[i];
+  }
+  const mean = sum / data16k.length;
+  for (let i = 0; i < data16k.length; i++) {
+    data16k[i] -= mean;
+  }
+
+  // Auto-gain normalization: amplify quiet audio so Whisper can hear it
+  let maxAmp = 0;
+  for (let i = 0; i < data16k.length; i++) {
+    const abs = Math.abs(data16k[i]);
+    if (abs > maxAmp) maxAmp = abs;
+  }
+  if (maxAmp > 0 && maxAmp < 0.9) {
+    const multiplier = Math.min(0.9 / maxAmp, 50.0); // Amplify up to 50x safely
+    for (let i = 0; i < data16k.length; i++) {
+      data16k[i] *= multiplier;
+    }
+  }
+
   try {
     const result = await transcriber(data16k, { language: 'english', task: 'transcribe' });
     const text = (result && result.text && result.text.trim()) ? result.text.trim() : '';
     console.log('[STT] Text:', text || '(empty)');
-    if (!text) return;
+    if (!text || listeningPaused) return;
     addMessage(text, 'user');
     await generateTextResponse(text);
   } catch (e) {
@@ -182,8 +264,17 @@ async function initSTT() {
   setStatus('', 'Loading Whisper model…', null);
   try {
     transcriber = await loadTranscriber();
-    setStatus('listening', 'Listening…', 'AUDIO', 'audio');
-    await startRecording();
+    await populateAudioDevices();
+    if (listeningPaused) {
+      setPausedStatus(
+        audioInputSelect.value
+          ? 'Ready — press Resume to listen'
+          : 'Choose an audio input in Settings',
+      );
+    } else {
+      setStatus('listening', 'Listening…', 'AUDIO', 'audio');
+      await startRecording();
+    }
   } catch (e) {
     console.error('STT Init Error:', e);
     setStatus('error', 'STT Error — see console', null);
@@ -191,39 +282,78 @@ async function initSTT() {
 }
 
 async function startRecording() {
+  if (listeningPaused) return;
+  const selectedInput = audioInputSelect.value;
+  const isLoopbackInput = isBlackHoleInputSelected();
+  if (!selectedInput) {
+    setPausedStatus('Select an audio input in Settings');
+    return;
+  }
+
   try {
     if (mediaStream) {
-      mediaStream.getTracks().forEach(t => t.stop());
+      const previousStream = mediaStream;
+      mediaStream = null;
+      previousStream.getTracks().forEach(t => t.stop());
     }
 
     const constraints = {
-      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true }
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: !isLoopbackInput,
+        autoGainControl: !isLoopbackInput,
+      },
     };
-    
-    const selectedInput = audioInputSelect.value;
+
     if (selectedInput && selectedInput !== 'default') {
       constraints.audio.deviceId = { exact: selectedInput };
     }
 
     mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-    
-    // Use an HTML Audio element for reliable playback routing to the earphones
-    if (!window.playbackAudio) {
-      window.playbackAudio = new Audio();
-      window.playbackAudio.autoplay = true;
-    }
-    window.playbackAudio.srcObject = mediaStream;
-    window.playbackAudio.volume = parseFloat(audioVolumeSlider.value);
-    
-    if (typeof window.playbackAudio.setSinkId === 'function' && audioOutputSelect.value && audioOutputSelect.value !== 'default') {
-      try {
-        await window.playbackAudio.setSinkId(audioOutputSelect.value);
-      } catch (e) {
-        console.warn('Audio element setSinkId failed:', e);
+    const audioTrack = mediaStream.getAudioTracks()[0];
+    if (!audioTrack) throw new Error('The selected input returned no audio track.');
+    const trackSettings = audioTrack.getSettings();
+    const inputChannelCount = Math.min(2, Math.max(1, trackSettings.channelCount || 1));
+    const speechPeak = isLoopbackInput ? LOOPBACK_SPEECH_PEAK : SPEECH_PEAK;
+    const silencePeak = isLoopbackInput ? LOOPBACK_SILENCE_PEAK : SILENCE_PEAK;
+    const capturedStream = mediaStream;
+    console.info(
+      `[Audio] Capturing ${audioInputSelect.selectedOptions[0]?.textContent || 'selected input'} ` +
+      `(${inputChannelCount} channel${inputChannelCount === 1 ? '' : 's'}${trackSettings.sampleRate ? `, ${trackSettings.sampleRate} Hz` : ''})`,
+    );
+    if (audioInputError) audioInputError.textContent = '';
+    audioTrack.addEventListener('ended', () => {
+      if (mediaStream !== capturedStream || listeningPaused) return;
+      stopAudioCapture();
+      listeningPaused = true;
+      const message = 'Audio input stopped unexpectedly. Check the selected device and macOS audio routing.';
+      if (audioInputError) audioInputError.textContent = message;
+      setAudioInputErrorStatus();
+    }, { once: true });
+
+    if (isLoopbackInput) {
+      if (window.playbackAudio) {
+        window.playbackAudio.pause();
+        window.playbackAudio.srcObject = null;
       }
+    } else {
+      if (!window.playbackAudio) {
+        window.playbackAudio = new Audio();
+        window.playbackAudio.autoplay = true;
+      }
+      window.playbackAudio.srcObject = mediaStream;
+      window.playbackAudio.volume = parseFloat(audioVolumeSlider.value);
+
+      if (typeof window.playbackAudio.setSinkId === 'function' && audioOutputSelect.value && audioOutputSelect.value !== 'default') {
+        try {
+          await window.playbackAudio.setSinkId(audioOutputSelect.value);
+        } catch (e) {
+          console.warn('Audio element setSinkId failed:', e);
+        }
+      }
+      window.playbackAudio.play().catch(e => console.warn('Autoplay prevented:', e));
     }
-    window.playbackAudio.play().catch(e => console.warn('Autoplay prevented:', e));
-    
+
     // Check if audioContext needs to be created or can be reused
     if (!audioContext || audioContext.state === 'closed') {
       audioContext = new (window.AudioContext || window.webkitAudioContext)();
@@ -236,11 +366,12 @@ async function startRecording() {
 
     const source = audioContext.createMediaStreamSource(mediaStream);
     const bufferSize = 4096;
-    scriptProcessor = audioContext.createScriptProcessor(bufferSize, 1, 1);
+    scriptProcessor = audioContext.createScriptProcessor(bufferSize, inputChannelCount, 1);
     
-    // Mute the AudioContext path completely so it doesn't duplicate the HTML Audio element
+    // Mute the AudioContext path to prevent loud double-audio,
+    // but use a microscopic non-zero value to prevent Chromium from optimizing away the audio processing
     const mute = audioContext.createGain();
-    mute.gain.value = 0; 
+    mute.gain.value = 0.0001;
     
     window.currentSource = source;
     window.currentScriptProcessor = scriptProcessor;
@@ -257,14 +388,13 @@ async function startRecording() {
     let silenceMs = 0;
 
     scriptProcessor.onaudioprocess = (e) => {
-      const inputData = e.inputBuffer.getChannelData(0);
-      const copy = new Float32Array(inputData);
-      const peak = peakAbs(inputData);
+      const copy = mixAudioToMono(e.inputBuffer);
+      const peak = peakAbs(copy);
 
       if (audioLevelBar) {
         let pct = Math.min(100, (peak / 0.1) * 100);
         audioLevelBar.style.width = pct + '%';
-        if (peak >= SPEECH_PEAK) {
+        if (peak >= speechPeak) {
           audioLevelBar.style.background = '#22c55e';
         } else {
           audioLevelBar.style.background = '#71717a';
@@ -272,11 +402,11 @@ async function startRecording() {
       }
 
       if (!speechActive) {
-        if (peak >= SPEECH_PEAK) { speechActive = true; silenceMs = 0; utteranceChunks = [copy]; }
+        if (peak >= speechPeak) { speechActive = true; silenceMs = 0; utteranceChunks = [copy]; }
         return;
       }
       utteranceChunks.push(copy);
-      if (peak >= SILENCE_PEAK) { silenceMs = 0; } else { silenceMs += blockMs; }
+      if (peak >= silencePeak) { silenceMs = 0; } else { silenceMs += blockMs; }
 
       const totalSec = utteranceChunks.reduce((a, c) => a + c.length, 0) / sampleRate;
       if ((silenceMs >= END_PAUSE_MS && totalSec >= MIN_UTTERANCE_SEC) || totalSec >= MAX_UTTERANCE_SEC) {
@@ -287,11 +417,87 @@ async function startRecording() {
       }
     };
 
-    setStatus('listening', 'Listening…', 'AUDIO', 'audio');
+    setStatus(
+      'listening',
+      isLoopbackInput ? 'Listening to system audio…' : 'Listening to microphone…',
+      'AUDIO',
+      'audio',
+    );
   } catch (e) {
-    console.error('Mic Error:', e);
-    setStatus('error', 'Mic denied', null);
+    console.error(isLoopbackInput ? 'BlackHole Audio Error:' : 'Mic Error:', e);
+    stopAudioCapture();
+    listeningPaused = true;
+    const errorMessage = e instanceof Error ? e.message : String(e);
+    if (audioInputError) audioInputError.textContent = errorMessage;
+    setAudioInputErrorStatus();
   }
+}
+
+function stopAudioCapture() {
+  const processor = scriptProcessor || window.currentScriptProcessor;
+  if (processor) {
+    processor.onaudioprocess = null;
+    processor.disconnect();
+  }
+  if (window.currentSource) window.currentSource.disconnect();
+  if (window.currentMute) window.currentMute.disconnect();
+  if (mediaStream) mediaStream.getTracks().forEach(track => track.stop());
+  if (window.playbackAudio) {
+    window.playbackAudio.pause();
+    window.playbackAudio.srcObject = null;
+  }
+  mediaStream = null;
+  scriptProcessor = null;
+  window.currentSource = null;
+  window.currentScriptProcessor = null;
+  window.currentMute = null;
+  if (audioLevelBar) audioLevelBar.style.width = '0%';
+}
+
+function setAudioInputErrorStatus() {
+  setStatus('error', 'Audio input failed — check Settings', null);
+  if (pauseBtn) {
+    pauseBtn.classList.add('paused');
+    pauseBtn.textContent = '▶ Resume';
+    pauseBtn.title = 'Retry listening';
+  }
+}
+
+function setPausedStatus(message = 'Listening paused') {
+  setStatus('', message, 'PAUSED', 'audio');
+  if (pauseBtn) {
+    pauseBtn.classList.add('paused');
+    pauseBtn.textContent = '▶ Resume';
+    pauseBtn.title = 'Resume listening';
+  }
+  if (audioLevelBar) audioLevelBar.style.width = '0%';
+}
+
+function setListeningStatus() {
+  setStatus('listening', 'Listening…', 'AUDIO', 'audio');
+  if (pauseBtn) {
+    pauseBtn.classList.remove('paused');
+    pauseBtn.textContent = 'Ⅱ Pause';
+    pauseBtn.title = 'Pause listening';
+  }
+}
+
+async function pauseListening() {
+  listeningPaused = true;
+  utteranceQueue.length = 0;
+  stopAudioCapture();
+  setPausedStatus();
+}
+
+async function resumeListening() {
+  if (!audioInputSelect.value) {
+    setPausedStatus('Select an audio input in Settings');
+    return;
+  }
+  saveAudioInputSelection();
+  listeningPaused = false;
+  setListeningStatus();
+  await startRecording();
 }
 
 // ─── Conversation history ────────────────────────────────────────────
@@ -362,7 +568,11 @@ async function startCapture() {
   } finally {
     isCapturing = false;
     setLoading(false);
-    setStatus('listening', 'Listening…', 'AUDIO', 'audio');
+    if (listeningPaused) {
+      setPausedStatus();
+    } else {
+      setListeningStatus();
+    }
   }
 }
 
@@ -375,6 +585,169 @@ clearBtn.addEventListener('click', () => {
     '<p class="message system-msg">Session cleared. Press <b style="display:inline;text-transform:none;font-size:inherit;margin:0;">Capture & Solve</b> to start.</p>';
 });
 
+minimizeBtn.addEventListener('click', () => {
+  window.electronAPI.togglePanel();
+});
+
+closeBtn.addEventListener('click', async () => {
+  try {
+    await window.electronAPI.quitApp();
+  } catch (error) {
+    console.error('[App] Could not quit:', error);
+    resumeStatus.textContent = `Could not quit SilentGuide: ${error.message}`;
+  }
+});
+
+function showResumeInfo(info) {
+  if (info.fileName) {
+    resumeStatus.textContent = `Loaded: ${info.fileName} (${info.characters.toLocaleString()} characters)`;
+    removeResumeBtn.style.display = 'inline-block';
+  } else {
+    resumeStatus.textContent = 'No resume added';
+    removeResumeBtn.style.display = 'none';
+  }
+}
+
+async function loadResumeInfo() {
+  try {
+    showResumeInfo(await window.electronAPI.getResumeInfo());
+  } catch (error) {
+    console.error('[Settings] Could not load resume:', error);
+    resumeStatus.textContent = `Could not load saved resume: ${error.message}`;
+  }
+}
+
+chooseResumeBtn.addEventListener('click', async () => {
+  chooseResumeBtn.disabled = true;
+  resumeStatus.textContent = 'Reading resume…';
+  try {
+    const result = await window.electronAPI.selectResume();
+    if (!result.canceled) {
+      showResumeInfo({ fileName: result.fileName, characters: result.characters });
+    } else {
+      await loadResumeInfo();
+    }
+  } catch (error) {
+    console.error('[Settings] Could not add resume:', error);
+    resumeStatus.textContent = `Could not add resume: ${error.message}`;
+  } finally {
+    chooseResumeBtn.disabled = false;
+  }
+});
+
+removeResumeBtn.addEventListener('click', async () => {
+  try {
+    await window.electronAPI.removeResume();
+    showResumeInfo({ fileName: null, characters: 0 });
+  } catch (error) {
+    console.error('[Settings] Could not remove resume:', error);
+    resumeStatus.textContent = `Could not remove resume: ${error.message}`;
+  }
+});
+
+function toggleListening() {
+  if (listeningPaused) {
+    void resumeListening();
+  } else {
+    void pauseListening();
+  }
+}
+
+pauseBtn.addEventListener('click', toggleListening);
+window.electronAPI.onToggleListening(toggleListening);
+
+function formatShortcut(shortcut) {
+  return shortcut
+    .replace(/CommandOrControl/g, navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl')
+    .replace(/Command/g, '⌘')
+    .replace(/Control/g, 'Ctrl')
+    .replace(/Shift/g, 'Shift')
+    .replace(/Alt/g, 'Alt')
+    .replace(/\+/g, ' + ');
+}
+
+async function loadShortcut(input, getShortcut) {
+  try {
+    input.value = formatShortcut(await getShortcut());
+  } catch (error) {
+    console.error('[Settings] Could not load shortcut:', error);
+  }
+}
+
+function acceleratorKeyFromEvent(event) {
+  if (/^(Shift|Control|Alt|Meta|CapsLock|NumLock|ScrollLock)$/.test(event.key)) return null;
+  const key = event.key;
+  if (/^[a-zA-Z0-9]$/.test(key)) return key.toUpperCase();
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(key)) return key;
+  const specialKeys = {
+    ' ': 'Space',
+    ArrowUp: 'Up',
+    ArrowDown: 'Down',
+    ArrowLeft: 'Left',
+    ArrowRight: 'Right',
+    Backspace: 'Backspace',
+    Delete: 'Delete',
+    Enter: 'Enter',
+    Escape: 'Escape',
+    Home: 'Home',
+    End: 'End',
+    PageUp: 'PageUp',
+    PageDown: 'PageDown',
+  };
+  return specialKeys[key] || null;
+}
+
+function bindShortcutCapture(input, errorElement, saveShortcut) {
+  input.addEventListener('keydown', async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      errorElement.textContent = 'Use at least one modifier key.';
+      return;
+    }
+
+    const key = acceleratorKeyFromEvent(event);
+    if (!key) {
+      errorElement.textContent = 'Press a letter, number, or function key.';
+      return;
+    }
+
+    const parts = [];
+    if (event.metaKey || event.ctrlKey) parts.push('CommandOrControl');
+    if (event.altKey) parts.push('Alt');
+    if (event.shiftKey) parts.push('Shift');
+    parts.push(key);
+    errorElement.textContent = '';
+
+    try {
+      const result = await saveShortcut(parts.join('+'));
+      if (result.success) {
+        input.value = formatShortcut(result.shortcut);
+      } else {
+        errorElement.textContent = result.error || 'Shortcut could not be registered.';
+      }
+    } catch (error) {
+      console.error('[Settings] Could not save shortcut:', error);
+      errorElement.textContent = `Could not save shortcut: ${error.message}`;
+    }
+  });
+
+  input.addEventListener('focus', () => {
+    errorElement.textContent = 'Press a new key combination.';
+  });
+}
+
+bindShortcutCapture(minimizeShortcutInput, shortcutError, (shortcut) =>
+  window.electronAPI.setMinimizeShortcut(shortcut));
+bindShortcutCapture(pauseShortcutInput, pauseShortcutError, (shortcut) =>
+  window.electronAPI.setPauseShortcut(shortcut));
+
+loadShortcut(minimizeShortcutInput, () => window.electronAPI.getMinimizeShortcut());
+loadShortcut(pauseShortcutInput, () => window.electronAPI.getPauseShortcut());
+loadResumeInfo();
+
 // Listen for Cmd+Shift+S trigger from main process
 window.electronAPI.onTriggerCapture(() => {
   startCapture();
@@ -382,26 +755,24 @@ window.electronAPI.onTriggerCapture(() => {
 
 // ─── Audio Settings UI ───────────────────────────────────────────────
 let currentGainNode = null;
-let devicesPopulated = false;
 
 async function populateAudioDevices() {
   try {
-    // Request initial permission to get proper device labels
-    await navigator.mediaDevices.getUserMedia({ audio: true }).then(s => s.getTracks().forEach(t => t.stop())).catch(() => {});
-    
     const devices = await navigator.mediaDevices.enumerateDevices();
-    
-    const currentInput = audioInputSelect.value;
+
+    const savedInput = localStorage.getItem(AUDIO_INPUT_STORAGE_KEY);
+    const currentInput = savedInput || '';
     const currentOutput = audioOutputSelect.value;
-    
-    audioInputSelect.innerHTML = '<option value="default">Default</option>';
+
+    audioInputSelect.innerHTML =
+      '<option value="">Choose audio input</option><option value="default">Default microphone</option>';
     audioOutputSelect.innerHTML = '<option value="default">Default</option>';
-    
+
     devices.forEach(device => {
       if (device.kind === 'audioinput' && device.deviceId !== 'default') {
         const option = document.createElement('option');
         option.value = device.deviceId;
-        option.text = device.label || `Microphone ${device.deviceId.slice(0, 5)}...`;
+        option.text = device.label || `Audio input ${device.deviceId.slice(0, 5)}...`;
         audioInputSelect.appendChild(option);
       } else if (device.kind === 'audiooutput' && device.deviceId !== 'default') {
         const option = document.createElement('option');
@@ -411,10 +782,16 @@ async function populateAudioDevices() {
       }
     });
 
-    if (currentInput) audioInputSelect.value = currentInput;
+    const availableInputs = Array.from(audioInputSelect.options);
+    if (currentInput && availableInputs.some(option => option.value === currentInput)) {
+      audioInputSelect.value = currentInput;
+    } else {
+      if (savedInput) localStorage.removeItem(AUDIO_INPUT_STORAGE_KEY);
+      const loopbackInput = availableInputs.find(option => /blackhole/i.test(option.textContent));
+      audioInputSelect.value = loopbackInput?.value || '';
+    }
     if (currentOutput) audioOutputSelect.value = currentOutput;
-    
-    devicesPopulated = true;
+
   } catch (e) {
     console.error('Error enumerating devices:', e);
   }
@@ -424,13 +801,14 @@ settingsBtn.addEventListener('click', async () => {
   if (settingsPanel.classList.contains('active')) {
     settingsPanel.classList.remove('active');
   } else {
-    if (!devicesPopulated) await populateAudioDevices();
+    await populateAudioDevices();
     settingsPanel.classList.add('active');
   }
 });
 
 audioInputSelect.addEventListener('change', () => {
-  if (isCapturing) return; // Don't restart during screen capture
+  saveAudioInputSelection();
+  if (isCapturing || listeningPaused) return;
   startRecording();
 });
 
@@ -449,6 +827,39 @@ audioVolumeSlider.addEventListener('input', () => {
     window.playbackAudio.volume = parseFloat(audioVolumeSlider.value);
   }
 });
+
+function updateTransparencyDisplay(percent) {
+  transparencySlider.value = String(percent);
+  transparencyValue.textContent = `${percent}%`;
+}
+
+async function loadTransparency() {
+  try {
+    updateTransparencyDisplay(await window.electronAPI.getTransparency());
+  } catch (error) {
+    console.error('[Settings] Could not load transparency:', error);
+    transparencyError.textContent = `Could not load transparency: ${error.message}`;
+  }
+}
+
+transparencySlider.addEventListener('input', () => {
+  const percent = Number(transparencySlider.value);
+  transparencyValue.textContent = `${percent}%`;
+  transparencyError.textContent = '';
+  window.electronAPI.previewTransparency(percent);
+});
+
+transparencySlider.addEventListener('change', async () => {
+  try {
+    updateTransparencyDisplay(await window.electronAPI.setTransparency(Number(transparencySlider.value)));
+    transparencyError.textContent = '';
+  } catch (error) {
+    console.error('[Settings] Could not save transparency:', error);
+    transparencyError.textContent = `Could not save transparency: ${error.message}`;
+  }
+});
+
+loadTransparency();
 
 document.body.addEventListener('click', async () => {
   if (audioContext && audioContext.state === 'suspended') {
@@ -470,6 +881,7 @@ let windowStartY = 0;
 
 // Header mousedown → start drag (get window position, record cursor)
 header.addEventListener('mousedown', async (e) => {
+  if (e.target.closest('button')) return;
   if (e.button !== 0) return;
   e.preventDefault();
   // Get the current window position before starting drag

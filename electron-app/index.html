@@ -16,6 +16,10 @@
         .header-subtitle{font-size:10px;color:#71717a}
         .status-bar{display:flex;align-items:center;justify-content:space-between;padding:8px 16px;background:rgba(255,255,255,0.02);flex-shrink:0}
         .status-left{display:flex;align-items:center;gap:8px}
+        .status-actions{display:flex;align-items:center;gap:6px}
+        #pause-btn{-webkit-app-region:no-drag;border:1px solid rgba(255,255,255,0.08);border-radius:8px;background:rgba(255,255,255,0.04);color:#a1a1aa;font-family:'Inter',sans-serif;font-size:10px;font-weight:600;cursor:pointer;padding:4px 8px;transition:all 0.2s ease}
+        #pause-btn:hover{background:rgba(99,102,241,0.12);border-color:rgba(99,102,241,0.25);color:#c7c7ff}
+        #pause-btn.paused{background:rgba(34,197,94,0.1);border-color:rgba(34,197,94,0.2);color:#4ade80}
         .status-dot{width:7px;height:7px;border-radius:50%;background:#71717a}
         .status-dot.listening{background:#22c55e;box-shadow:0 0 6px rgba(34,197,94,0.5);animation:pulse-dot 2s infinite}
         .status-dot.analyzing{background:#f59e0b;box-shadow:0 0 6px rgba(245,158,11,0.5);animation:pulse-dot 0.8s infinite}
@@ -58,16 +62,33 @@
         .message code{background:rgba(0,0,0,0.3);padding:1px 5px;border-radius:4px;font-family:'SF Mono','Consolas',monospace;font-size:11px;color:#a5b4fc}
         .message pre{background:rgba(0,0,0,0.35);padding:10px;border-radius:8px;overflow-x:auto;margin:6px 0;border:1px solid rgba(255,255,255,0.05)}
         .message pre code{background:none;padding:0;font-size:11px;color:#d4d4d8}
-        .header-right{display:flex;align-items:center}
+        .header-right{display:flex;align-items:center;gap:4px}
         #settings-btn{-webkit-app-region:no-drag;background:transparent;border:none;color:#a1a1aa;font-size:14px;cursor:pointer;padding:4px;border-radius:6px;transition:background 0.2s}
         #settings-btn:hover{background:rgba(255,255,255,0.1);color:#fff}
+        #minimize-btn{-webkit-app-region:no-drag;background:transparent;border:none;color:#a1a1aa;font-size:16px;line-height:16px;cursor:pointer;padding:2px 6px 5px;border-radius:6px;transition:background 0.2s}
+        #minimize-btn:hover{background:rgba(255,255,255,0.1);color:#fff}
+        #close-btn{-webkit-app-region:no-drag;background:transparent;border:none;color:#a1a1aa;font-size:17px;line-height:16px;cursor:pointer;padding:3px 6px;border-radius:6px;transition:background 0.2s}
+        #close-btn:hover{background:rgba(239,68,68,0.18);color:#f87171}
         .settings-panel{display:none;padding:12px 16px;background:rgba(0,0,0,0.2);border-bottom:1px solid rgba(255,255,255,0.05);flex-shrink:0;font-size:11px}
         .settings-panel.active{display:flex;flex-direction:column;gap:8px}
         .setting-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
         .setting-row label{color:#a1a1aa;width:40px}
+        .setting-row .range-value{width:34px;text-align:right;color:#a1a1aa;font-size:10px}
         .setting-row select{flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:4px;padding:4px;font-family:'Inter',sans-serif;font-size:11px;outline:none;cursor:pointer;-webkit-app-region:no-drag}
         .setting-row select option{background:#18181b;color:#fff}
         .setting-row input[type="range"]{flex:1;cursor:pointer;accent-color:#818cf8;-webkit-app-region:no-drag}
+        .setting-row input[type="text"]{flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:4px;padding:5px 7px;font-family:'Inter',sans-serif;font-size:11px;outline:none;-webkit-app-region:no-drag;text-align:center}
+        .setting-row input[type="text"]:focus{border-color:rgba(129,140,248,0.65)}
+        .shortcut-error{color:#f87171;font-size:10px;min-height:12px}
+        .resume-row label{width:auto}
+        .resume-actions{display:flex;gap:6px}
+        .resume-button{-webkit-app-region:no-drag;border:1px solid rgba(255,255,255,0.1);border-radius:5px;background:rgba(255,255,255,0.06);color:#d4d4d8;font-family:'Inter',sans-serif;font-size:10px;cursor:pointer;padding:5px 8px}
+        .resume-button:hover{background:rgba(99,102,241,0.15);color:#c7c7ff}
+        #remove-resume-btn{display:none}
+        .resume-status{font-size:10px;color:#a1a1aa;overflow-wrap:anywhere}
+        .resume-privacy{font-size:9px;color:#71717a;line-height:1.4}
+        .audio-input-help{font-size:9px;color:#71717a;line-height:1.4}
+        .audio-input-error{font-size:9px;color:#f87171;line-height:1.4;overflow-wrap:anywhere}
     </style>
 </head>
 <body>
@@ -81,14 +102,37 @@
                 </div>
             </div>
             <div class="header-right">
-                <button type="button" id="settings-btn" title="Audio Settings">⚙️</button>
+                <button type="button" id="settings-btn" title="Settings">⚙️</button>
+                <button type="button" id="minimize-btn" title="Minimize SilentGuide">−</button>
+                <button type="button" id="close-btn" title="Quit SilentGuide">×</button>
             </div>
         </div>
         <div id="settings-panel" class="settings-panel">
             <div class="setting-row">
-                <label for="audio-input">In:</label>
-                <select id="audio-input"><option value="default">Default</option></select>
+                <label for="minimize-shortcut">Hide:</label>
+                <input type="text" id="minimize-shortcut" readonly title="Click, then press a shortcut">
             </div>
+            <div class="shortcut-error" id="shortcut-error"></div>
+            <div class="setting-row">
+                <label for="pause-shortcut">Pause:</label>
+                <input type="text" id="pause-shortcut" readonly title="Click, then press a shortcut">
+            </div>
+            <div class="shortcut-error" id="pause-shortcut-error"></div>
+            <div class="setting-row resume-row">
+                <label>Resume:</label>
+                <div class="resume-actions">
+                    <button type="button" class="resume-button" id="choose-resume-btn">Choose file</button>
+                    <button type="button" class="resume-button" id="remove-resume-btn">Remove</button>
+                </div>
+            </div>
+            <div class="resume-status" id="resume-status">No resume added</div>
+            <div class="resume-privacy">Stored on this device. Resume text is sent to your configured AI provider with requests.</div>
+            <div class="setting-row">
+                <label for="audio-input">In:</label>
+                <select id="audio-input"><option value="">Choose audio input</option></select>
+            </div>
+            <div class="audio-input-help">For Meet without mic capture: install BlackHole 2ch, route speaker output to a Multi-Output Device, select BlackHole here, then press Resume.</div>
+            <div id="audio-input-error" class="audio-input-error" role="status"></div>
             <div class="setting-row">
                 <label for="audio-output">Out:</label>
                 <select id="audio-output"><option value="default">Default</option></select>
@@ -97,6 +141,13 @@
                 <label for="audio-volume">Vol:</label>
                 <input type="range" id="audio-volume" min="0" max="1" step="0.05" value="0.8">
             </div>
+            <div class="setting-row">
+                <label for="transparency-slider">Transp:</label>
+                <input type="range" id="transparency-slider" min="0" max="80" step="1" value="30" title="Higher values make the window more transparent">
+                <span id="transparency-value" class="range-value">30%</span>
+            </div>
+            <div class="audio-input-help">Higher percentages make the window more transparent (maximum 80%).</div>
+            <div id="transparency-error" class="audio-input-error" role="status"></div>
             <div class="setting-row">
                 <label>Level:</label>
                 <div style="flex:1; height:6px; background:rgba(255,255,255,0.1); border-radius:3px; overflow:hidden; margin-top:2px;">
@@ -109,7 +160,10 @@
                 <div class="status-dot" id="status-dot"></div>
                 <span class="status-text" id="status-text">Initializing…</span>
             </div>
-            <span class="status-badge" id="status-badge"></span>
+            <div class="status-actions">
+                <span class="status-badge" id="status-badge"></span>
+                <button type="button" id="pause-btn" class="paused" title="Resume listening">▶ Resume</button>
+            </div>
         </div>
         <div class="action-area">
             <button type="button" id="start-btn">
