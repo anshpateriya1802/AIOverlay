@@ -136,7 +136,7 @@ function loadShortcutSettings() {
       );
     }
   } catch (_) {
-    // Missing or invalid settings should fall back to default shortcuts.
+    // Missing or invalid settings should fall back to defaults.
   }
 }
 
