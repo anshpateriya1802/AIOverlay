@@ -33,6 +33,12 @@ const pauseShortcutError = document.getElementById('pause-shortcut-error');
 const chooseResumeBtn = document.getElementById('choose-resume-btn');
 const removeResumeBtn = document.getElementById('remove-resume-btn');
 const resumeStatus = document.getElementById('resume-status');
+const refreshQuotaBtn = document.getElementById('refresh-quota-btn');
+const quotaStatus = document.getElementById('quota-status');
+const openRouterManagementKeyInput = document.getElementById('openrouter-management-key');
+const saveOpenRouterKeyBtn = document.getElementById('save-openrouter-key-btn');
+const removeOpenRouterKeyBtn = document.getElementById('remove-openrouter-key-btn');
+const openRouterKeyStatus = document.getElementById('openrouter-key-status');
 
 // ─── Audio config ────────────────────────────────────────────────────
 const END_PAUSE_MS = 800;
@@ -645,6 +651,146 @@ removeResumeBtn.addEventListener('click', async () => {
   }
 });
 
+function formatCredits(credits) {
+  return new Intl.NumberFormat(undefined, {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: 4,
+  }).format(credits);
+}
+
+function renderProviderQuotas(quotas) {
+  quotaStatus.replaceChildren();
+  if (!quotas.length) {
+    quotaStatus.textContent = 'No AI providers are configured.';
+    return;
+  }
+
+  quotas.forEach((quota) => {
+    const providerName = {
+      openrouter: 'OpenRouter',
+      opencode: 'OpenCode',
+      gemini: 'Gemini',
+      openai: 'OpenAI',
+    }[quota.provider] || quota.provider;
+    const useLabel = quota.uses.join(', ');
+    const row = document.createElement('div');
+    row.className = 'quota-entry';
+
+    if (quota.status === 'available') {
+      const scope = quota.scope === 'account'
+        ? 'shared account credits'
+        : 'shared API-key limit';
+      const total = Math.max(0, quota.totalCredits);
+      const remaining = Math.min(total, Math.max(0, quota.remainingCredits));
+      const used = Math.max(0, total - remaining);
+      const remainingPercent = total > 0 ? (remaining / total) * 100 : 0;
+      const ring = document.createElement('div');
+      ring.className = 'quota-ring';
+      ring.style.setProperty('--remaining', `${remainingPercent}%`);
+      ring.title = `${Math.round(remainingPercent)}% remaining`;
+      const ringValue = document.createElement('span');
+      ringValue.className = 'quota-ring-value';
+      ringValue.textContent = `${Math.round(remainingPercent)}%`;
+      ring.appendChild(ringValue);
+
+      const copy = document.createElement('div');
+      copy.className = 'quota-copy';
+      const title = document.createElement('div');
+      title.className = 'quota-model';
+      title.textContent = `${providerName} · ${quota.model} (${useLabel})`;
+      const detail = document.createElement('div');
+      detail.textContent = `${formatCredits(remaining)} remaining · ${formatCredits(used)} used · ${formatCredits(total)} total (${scope}).`;
+      copy.append(title, detail);
+      row.append(ring, copy);
+    } else {
+      row.textContent = `${providerName} · ${quota.model} (${useLabel}): ${quota.message}`;
+      if (quota.status === 'error') row.classList.add('quota-error');
+    }
+    quotaStatus.appendChild(row);
+  });
+}
+
+let hasSavedOpenRouterManagementKey = false;
+
+function updateOpenRouterKeyStatus(status, message) {
+  if (message) {
+    openRouterKeyStatus.textContent = message;
+  } else if (status.source === 'settings') {
+    openRouterKeyStatus.textContent = 'Management key is encrypted on this device.';
+  } else if (status.source === 'environment') {
+    openRouterKeyStatus.textContent = 'Management key is loaded from electron-app/.env.';
+  } else {
+    openRouterKeyStatus.textContent = 'No Management key set. A key spending limit may still be shown.';
+  }
+  hasSavedOpenRouterManagementKey = status.source === 'settings';
+  removeOpenRouterKeyBtn.disabled = !hasSavedOpenRouterManagementKey;
+}
+
+async function loadOpenRouterKeyStatus() {
+  try {
+    updateOpenRouterKeyStatus(await window.electronAPI.getOpenRouterManagementKeyStatus());
+  } catch (error) {
+    console.error('[Settings] Could not load OpenRouter key status:', error);
+    openRouterKeyStatus.textContent = `Could not load key status: ${error.message}`;
+    removeOpenRouterKeyBtn.disabled = false;
+  }
+}
+
+saveOpenRouterKeyBtn.addEventListener('click', async () => {
+  saveOpenRouterKeyBtn.disabled = true;
+  openRouterKeyStatus.textContent = 'Saving Management key securely…';
+  try {
+    const status = await window.electronAPI.saveOpenRouterManagementKey(openRouterManagementKeyInput.value);
+    openRouterManagementKeyInput.value = '';
+    updateOpenRouterKeyStatus(status, 'Management key saved encrypted on this device.');
+    await refreshProviderQuotas();
+  } catch (error) {
+    console.error('[Settings] Could not save OpenRouter Management key:', error);
+    openRouterKeyStatus.textContent = `Could not save Management key: ${error.message}`;
+  } finally {
+    saveOpenRouterKeyBtn.disabled = false;
+  }
+});
+
+removeOpenRouterKeyBtn.addEventListener('click', async () => {
+  removeOpenRouterKeyBtn.disabled = true;
+  try {
+    const status = await window.electronAPI.removeOpenRouterManagementKey();
+    openRouterManagementKeyInput.value = '';
+    updateOpenRouterKeyStatus(
+      status,
+      status.source === 'environment'
+        ? 'Saved key removed; the electron-app/.env key remains active.'
+        : undefined,
+    );
+    await refreshProviderQuotas();
+  } catch (error) {
+    console.error('[Settings] Could not remove OpenRouter Management key:', error);
+    openRouterKeyStatus.textContent = `Could not remove Management key: ${error.message}`;
+  } finally {
+    removeOpenRouterKeyBtn.disabled = !hasSavedOpenRouterManagementKey;
+  }
+});
+
+async function refreshProviderQuotas() {
+  refreshQuotaBtn.disabled = true;
+  refreshQuotaBtn.textContent = 'Checking…';
+  quotaStatus.textContent = 'Checking configured provider quota…';
+  try {
+    renderProviderQuotas(await window.electronAPI.getProviderQuotas());
+  } catch (error) {
+    console.error('[Settings] Could not load provider quota:', error);
+    quotaStatus.textContent = `Could not load provider quota: ${error.message}`;
+  } finally {
+    refreshQuotaBtn.disabled = false;
+    refreshQuotaBtn.textContent = 'Refresh';
+  }
+}
+
+refreshQuotaBtn.addEventListener('click', refreshProviderQuotas);
+void loadOpenRouterKeyStatus();
+
 function toggleListening() {
   if (listeningPaused) {
     void resumeListening();
@@ -803,6 +949,8 @@ settingsBtn.addEventListener('click', async () => {
   } else {
     await populateAudioDevices();
     settingsPanel.classList.add('active');
+    void loadOpenRouterKeyStatus();
+    void refreshProviderQuotas();
   }
 });
 
@@ -831,6 +979,7 @@ audioVolumeSlider.addEventListener('input', () => {
 function updateTransparencyDisplay(percent) {
   transparencySlider.value = String(percent);
   transparencyValue.textContent = `${percent}%`;
+  document.documentElement.style.setProperty('--panel-bg-opacity', String(1 - percent / 100));
 }
 
 async function loadTransparency() {
@@ -842,9 +991,11 @@ async function loadTransparency() {
   }
 }
 
+window.electronAPI.onTransparencyChange(updateTransparencyDisplay);
+
 transparencySlider.addEventListener('input', () => {
   const percent = Number(transparencySlider.value);
-  transparencyValue.textContent = `${percent}%`;
+  updateTransparencyDisplay(percent);
   transparencyError.textContent = '';
   window.electronAPI.previewTransparency(percent);
 });

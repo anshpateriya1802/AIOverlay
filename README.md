@@ -121,6 +121,8 @@ OPENAI_MODEL=gpt-4o-mini
 OPENAI_BASE_URL=https://api.openai.com/v1
 
 OPENROUTER_API_KEY=your_openrouter_api_key_here
+# Optional, separate OpenRouter Management key for account-wide credits:
+# OPENROUTER_MANAGEMENT_KEY=your_openrouter_management_key_here
 OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free,meta/muse-ember-1.1:free
 OPENROUTER_VISION_MODEL=meta/muse-ember-1.1:free
 
@@ -140,6 +142,7 @@ Provider settings:
 - `OPENAI_MODEL` sets the OpenAI text model.
 - `OPENAI_BASE_URL` optionally overrides the OpenAI-compatible API URL.
 - `OPENROUTER_API_KEY` enables OpenRouter. Create a key at [OpenRouter Keys](https://openrouter.ai/settings/keys).
+- `OPENROUTER_MANAGEMENT_KEY` is optional and separate from the inference API key. To create one, sign in to [OpenRouter](https://openrouter.ai/settings/keys), open **Settings > Keys**, and create a **Management key** (not a regular inference key). Enter it in SilentGuide Settings (stored with Electron's secure storage) or set it in `.env`. It enables account-wide credits; without it, the meter can show a per-key spending limit when one is set.
 - `OPENROUTER_MODEL` sets the ordered text-model fallback list: NVIDIA Nemotron 3 Ultra (free) first, then Meta Muse Ember 1.1 (free).
 - `OPENROUTER_VISION_MODEL` sets the OpenRouter screenshot model. Screenshots use Muse Ember because Nemotron 3 Ultra is text-only; if Muse is unavailable, the app tries the next configured provider.
 - `LLM_PROVIDER` accepts a comma-separated provider order using `openrouter`, `opencode`, `gemini`, and `openai`. Providers without configured keys are skipped.
@@ -250,7 +253,9 @@ If no monitor source is listed, configure a PipeWire/PulseAudio loopback source 
 - **Capture & Solve** - Hides the overlay briefly, captures the screen, and asks the configured vision provider to solve visible questions.
 - **Trash** - Clears the visible session messages and conversation history.
 - **Gear** - Opens shortcuts, resume context, audio input/output, volume, and transparency settings.
-- **Transparency** - Settings slider adjusts the overlay from 0% to 80% transparency (higher is more transparent); the value is saved for future launches.
+- **AI quota** - Lists each configured model. OpenRouter reports shared dollar credits or a shared per-key spending limit, not per-model token balances; other providers may not expose exact remaining quota. No local token estimate is shown.
+- **Transparency** - Settings slider adjusts only the panel background from opaque at 0% to transparent at 100%; text and controls remain fully opaque. The value is saved for future launches.
+- Press `Cmd+Shift+0` / `Ctrl+Shift+0` to reset the panel background to opaque and show the overlay.
 - **Minus** - Minimizes the SilentGuide panel until it is shown again.
 - **×** - Quits SilentGuide and stops the application.
 - **Ⅱ Pause** - Stops the selected audio input and transcription queue. **▶ Resume** starts listening to the selected input.
@@ -282,12 +287,14 @@ Both custom shortcuts are stored in the Electron user-data directory and remain 
 | `Cmd+Shift+S` / `Ctrl+Shift+S` | Capture the screen and analyze it |
 | `Cmd+Shift+H` / `Ctrl+Shift+H` | Hide or show the overlay (default; customizable) |
 | `Cmd+Shift+P` / `Ctrl+Shift+P` | Pause or resume listening (default; customizable) |
+| `Cmd+Shift+0` / `Ctrl+Shift+0` | Reset transparency to opaque and show the overlay |
 
 ## Testing and validation
 
-There is no automated test suite yet, and `npm test` is currently a placeholder that exits with an error. For syntax smoke checks, run these from the repository root:
+Run the Electron app's focused quota tests and syntax smoke checks from the repository root:
 
 ```text
+npm --prefix electron-app test
 node --check electron-app/index.js
 node --check electron-app/preload.js
 ```

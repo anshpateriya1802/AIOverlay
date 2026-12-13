@@ -1,10 +1,11 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, systemPreferences, desktopCapturer, screen, dialog } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, systemPreferences, desktopCapturer, screen, dialog, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { PDFParse } = require('pdf-parse');
 const mammoth = require('mammoth');
+const { buildProviderModelRows, getOpenRouterQuota } = require('./openrouter-quota');
 require('dotenv').config();
 
 // ─── Safe logging: prevent crash on broken stdout/stderr (EIO) ────────
@@ -52,12 +53,74 @@ let minimizeShortcut = 'CommandOrControl+Shift+H';
 let pauseShortcut = 'CommandOrControl+Shift+P';
 let minimizeShortcutConfigPath;
 let transparencyPercent = 30;
-const MAX_TRANSPARENCY_PERCENT = 80;
+const MAX_TRANSPARENCY_PERCENT = 100;
 const MAX_RESUME_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_RESUME_TEXT_LENGTH = 25000;
+const MAX_MANAGEMENT_KEY_LENGTH = 4096;
 
 function getResumePath() {
   return path.join(app.getPath('userData'), 'resume-context.json');
+}
+
+function getOpenRouterManagementKeyPath() {
+  return path.join(app.getPath('userData'), 'openrouter-management-key.enc');
+}
+
+function readStoredOpenRouterManagementKey() {
+  let encryptedKey;
+  try {
+    encryptedKey = fs.readFileSync(getOpenRouterManagementKeyPath());
+  } catch (error) {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  }
+
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Secure storage is unavailable. Set OPENROUTER_MANAGEMENT_KEY in electron-app/.env instead.');
+  }
+  try {
+    return safeStorage.decryptString(encryptedKey);
+  } catch {
+    throw new Error('The saved OpenRouter Management key could not be decrypted. Remove it and add it again.');
+  }
+}
+
+function getOpenRouterManagementKey() {
+  return readStoredOpenRouterManagementKey() || OPENROUTER_MANAGEMENT_KEY;
+}
+
+function getOpenRouterManagementKeyStatus() {
+  const savedKey = readStoredOpenRouterManagementKey();
+  return {
+    configured: Boolean(savedKey || OPENROUTER_MANAGEMENT_KEY),
+    source: savedKey ? 'settings' : OPENROUTER_MANAGEMENT_KEY ? 'environment' : null,
+    secureStorageAvailable: safeStorage.isEncryptionAvailable(),
+  };
+}
+
+async function saveOpenRouterManagementKey(value) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new TypeError('Enter an OpenRouter Management key.');
+  }
+  const key = value.trim();
+  if (key.length > MAX_MANAGEMENT_KEY_LENGTH) {
+    throw new Error(`OpenRouter Management keys must be ${MAX_MANAGEMENT_KEY_LENGTH} characters or shorter.`);
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Secure storage is unavailable. Set OPENROUTER_MANAGEMENT_KEY in electron-app/.env instead.');
+  }
+
+  const keyPath = getOpenRouterManagementKeyPath();
+  await fs.promises.mkdir(path.dirname(keyPath), { recursive: true });
+  await fs.promises.writeFile(keyPath, safeStorage.encryptString(key), { mode: 0o600 });
+}
+
+async function removeSavedOpenRouterManagementKey() {
+  try {
+    await fs.promises.unlink(getOpenRouterManagementKeyPath());
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
 }
 
 async function loadResume() {
@@ -158,7 +221,18 @@ function normalizeTransparencyPercent(value) {
 
 function applyTransparency(percent) {
   transparencyPercent = normalizeTransparencyPercent(percent);
-  if (mainWindow) mainWindow.setOpacity(1 - transparencyPercent / 100);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('transparency-changed', transparencyPercent);
+  }
+}
+
+function resetTransparency() {
+  applyTransparency(0);
+  saveShortcutSettings();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show();
+    mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  }
 }
 
 function toggleWindowVisibility() {
@@ -214,6 +288,7 @@ function registerPauseShortcut(shortcut) {
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const OPENAI_API_KEY = (process.env.OPENAI_API_KEY || '').trim();
 const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || '').trim();
+const OPENROUTER_MANAGEMENT_KEY = (process.env.OPENROUTER_MANAGEMENT_KEY || '').trim();
 const OPENCODE_API_KEY = (process.env.OPENCODE_API_KEY || '').trim();
 const OPENCODE_SESSION_ID = `ses_${crypto.randomUUID()}`;
 
@@ -850,7 +925,7 @@ async function createWindow() {
       contextIsolation: true,
     },
   });
-  mainWindow.setOpacity(1 - transparencyPercent / 100);
+  mainWindow.setOpacity(1);
 
   mainWindow.setContentProtection(true);
   if (app.dock) app.dock.hide();
@@ -889,6 +964,73 @@ async function createWindow() {
     }
 
     return `Error: All configured LLM providers failed. Last error: ${lastError}`;
+  });
+
+  ipcMain.handle('get-provider-quotas', async () => {
+    const modelRows = [];
+    const managementKey = getOpenRouterManagementKey();
+    if (hasOpenRouter()) {
+      modelRows.push(...buildProviderModelRows(
+        'openrouter',
+        getOpenRouterTextModels(),
+        getOpenRouterVisionModels(),
+      ));
+    }
+    if (hasGemini()) {
+      modelRows.push(...buildProviderModelRows(
+        'gemini',
+        buildModelsToTry(),
+        buildVisionModelsToTry(),
+      ));
+    }
+    if (hasOpenCode()) {
+      const textModel = (process.env.OPENCODE_MODEL || 'gpt-6-luna').trim();
+      const visionModel = (process.env.OPENCODE_VISION_MODEL || textModel).trim();
+      modelRows.push(...buildProviderModelRows('opencode', [textModel], [visionModel]));
+    }
+    if (hasOpenAI()) {
+      const textModel = (process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
+      const visionModel = (process.env.OPENAI_VISION_MODEL || textModel).trim();
+      modelRows.push(...buildProviderModelRows('openai', [textModel], [visionModel]));
+    }
+    if (managementKey && !hasOpenRouter()) {
+      modelRows.push({ provider: 'openrouter', model: 'Account credits', uses: ['account'] });
+    }
+
+    let openRouterQuota = null;
+    if (modelRows.some((row) => row.provider === 'openrouter')) {
+      try {
+        openRouterQuota = await getOpenRouterQuota({
+          apiKey: OPENROUTER_API_KEY,
+          managementKey,
+        });
+      } catch (error) {
+        console.error('[Quota] OpenRouter quota request failed:', error.message);
+        openRouterQuota = { status: 'error', message: error.message };
+      }
+    }
+
+    return modelRows.map((row) => ({
+      ...row,
+      ...(row.provider === 'openrouter'
+        ? openRouterQuota
+        : {
+          status: 'unavailable',
+          message: 'Exact remaining quota is not available through a supported API.',
+        }),
+    }));
+  });
+
+  ipcMain.handle('get-openrouter-management-key-status', () => getOpenRouterManagementKeyStatus());
+
+  ipcMain.handle('save-openrouter-management-key', async (_event, key) => {
+    await saveOpenRouterManagementKey(key);
+    return getOpenRouterManagementKeyStatus();
+  });
+
+  ipcMain.handle('remove-openrouter-management-key', async () => {
+    await removeSavedOpenRouterManagementKey();
+    return getOpenRouterManagementKeyStatus();
   });
 
   // ─── NEW: Screen capture ───
@@ -1106,6 +1248,9 @@ async function createWindow() {
       mainWindow.webContents.send('trigger-capture');
     }
   });
+  if (!globalShortcut.register('CommandOrControl+Shift+0', resetTransparency)) {
+    console.warn('[Shortcut] Could not register transparency reset shortcut.');
+  }
 }
 
 app.whenReady().then(async () => {

@@ -7,8 +7,9 @@
     <style>
         *,*::before,*::after{box-sizing:border-box;margin:0;padding:0;cursor:default !important}
         html,body{height:100%;margin:0;padding:0;overflow:hidden}
+        :root{--panel-bg-opacity:0.7}
         body{background-color:rgba(0,0,0,0);color:#e4e4e7;font-family:'Inter',-apple-system,sans-serif}
-        #chat-container{background:linear-gradient(145deg,rgba(15,15,20,0.55),rgba(22,22,30,0.45));border:1px solid rgba(255,255,255,0.08);border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,0.3);display:flex;flex-direction:column;width:100%;max-height:600px;min-height:0;overflow:hidden;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+        #chat-container{background:linear-gradient(145deg,rgba(15,15,20,var(--panel-bg-opacity)),rgba(22,22,30,var(--panel-bg-opacity)));border:1px solid rgba(255,255,255,0.08);border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,0.3);display:flex;flex-direction:column;width:100%;max-height:600px;min-height:0;overflow:hidden;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
         .header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 10px;user-select:none;border-bottom:1px solid rgba(255,255,255,0.05);flex-shrink:0}
         .header-left{display:flex;align-items:center;gap:10px}
         .logo-icon{width:28px;height:28px;background:linear-gradient(135deg,#6366f1,#a855f7);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;color:#fff;box-shadow:0 2px 8px rgba(99,102,241,0.35)}
@@ -69,7 +70,7 @@
         #minimize-btn:hover{background:rgba(255,255,255,0.1);color:#fff}
         #close-btn{-webkit-app-region:no-drag;background:transparent;border:none;color:#a1a1aa;font-size:17px;line-height:16px;cursor:pointer;padding:3px 6px;border-radius:6px;transition:background 0.2s}
         #close-btn:hover{background:rgba(239,68,68,0.18);color:#f87171}
-        .settings-panel{display:none;padding:12px 16px;background:rgba(0,0,0,0.2);border-bottom:1px solid rgba(255,255,255,0.05);flex-shrink:0;font-size:11px}
+        .settings-panel{display:none;padding:12px 16px;background:rgba(0,0,0,0.2);border-bottom:1px solid rgba(255,255,255,0.05);flex-shrink:0;font-size:11px;max-height:45vh;overflow-y:auto;overscroll-behavior:contain}
         .settings-panel.active{display:flex;flex-direction:column;gap:8px}
         .setting-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
         .setting-row label{color:#a1a1aa;width:40px}
@@ -77,8 +78,8 @@
         .setting-row select{flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:4px;padding:4px;font-family:'Inter',sans-serif;font-size:11px;outline:none;cursor:pointer;-webkit-app-region:no-drag}
         .setting-row select option{background:#18181b;color:#fff}
         .setting-row input[type="range"]{flex:1;cursor:pointer;accent-color:#818cf8;-webkit-app-region:no-drag}
-        .setting-row input[type="text"]{flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:4px;padding:5px 7px;font-family:'Inter',sans-serif;font-size:11px;outline:none;-webkit-app-region:no-drag;text-align:center}
-        .setting-row input[type="text"]:focus{border-color:rgba(129,140,248,0.65)}
+        .setting-row input[type="text"],.setting-row input[type="password"]{flex:1;min-width:0;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:4px;padding:5px 7px;font-family:'Inter',sans-serif;font-size:11px;outline:none;-webkit-app-region:no-drag;text-align:center}
+        .setting-row input[type="text"]:focus,.setting-row input[type="password"]:focus{border-color:rgba(129,140,248,0.65)}
         .shortcut-error{color:#f87171;font-size:10px;min-height:12px}
         .resume-row label{width:auto}
         .resume-actions{display:flex;gap:6px}
@@ -87,6 +88,21 @@
         #remove-resume-btn{display:none}
         .resume-status{font-size:10px;color:#a1a1aa;overflow-wrap:anywhere}
         .resume-privacy{font-size:9px;color:#71717a;line-height:1.4}
+        .quota-status{font-size:10px;color:#a1a1aa;line-height:1.45;overflow-wrap:anywhere}
+        .quota-status .quota-error{color:#f87171}
+        .quota-entry{display:flex;align-items:center;gap:8px;padding:3px 0}
+        .quota-ring{--remaining:0%;position:relative;display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:50%;background:conic-gradient(#22c55e 0 var(--remaining),#71717a var(--remaining) 100%)}
+        .quota-ring::before{content:"";position:absolute;inset:5px;border-radius:50%;background:#19191f}
+        .quota-ring-value{position:relative;font-size:8px;color:#f4f4f5;font-weight:600}
+        .quota-copy{min-width:0;overflow-wrap:anywhere}
+        .quota-model{color:#e4e4e7;font-weight:600}
+        .quota-key-row{display:flex;gap:6px;align-items:center}
+        .quota-key-row input[type="password"]{flex:1;min-width:0;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:5px;padding:5px 7px;font-family:'Inter',sans-serif;font-size:10px;outline:none;-webkit-app-region:no-drag}
+        .quota-key-row input[type="password"]:focus{border-color:rgba(129,140,248,0.65)}
+        .quota-key-status{font-size:9px;color:#a1a1aa;line-height:1.4;overflow-wrap:anywhere}
+        .quota-legend{display:flex;gap:10px;font-size:9px;color:#a1a1aa}
+        .quota-legend span{display:flex;align-items:center;gap:4px}
+        .quota-legend i{width:7px;height:7px;border-radius:50%;display:inline-block}
         .audio-input-help{font-size:9px;color:#71717a;line-height:1.4}
         .audio-input-error{font-size:9px;color:#f87171;line-height:1.4;overflow-wrap:anywhere}
     </style>
@@ -127,6 +143,22 @@
             </div>
             <div class="resume-status" id="resume-status">No resume added</div>
             <div class="resume-privacy">Stored on this device. Resume text is sent to your configured AI provider with requests.</div>
+            <div class="quota-key-row">
+                <input type="password" id="openrouter-management-key" placeholder="OpenRouter Management key" autocomplete="new-password" aria-label="OpenRouter Management key">
+                <button type="button" class="resume-button" id="save-openrouter-key-btn">Save key</button>
+                <button type="button" class="resume-button" id="remove-openrouter-key-btn" disabled>Remove</button>
+            </div>
+            <div class="quota-key-status" id="openrouter-key-status" role="status">No OpenRouter Management key set.</div>
+            <div class="setting-row resume-row">
+                <label>AI quota:</label>
+                <button type="button" class="resume-button" id="refresh-quota-btn">Refresh</button>
+            </div>
+            <div class="quota-legend">
+                <span><i style="background:#71717a"></i>Used</span>
+                <span><i style="background:#22c55e"></i>Remaining</span>
+            </div>
+            <div class="quota-status" id="quota-status" role="status" aria-live="polite">Refresh to check configured provider quota.</div>
+            <div class="audio-input-help">Enter an OpenRouter Management key to view account credits. It is encrypted on this device; OpenRouter balances are shared across models and shown in USD.</div>
             <div class="setting-row">
                 <label for="audio-input">In:</label>
                 <select id="audio-input"><option value="">Choose audio input</option></select>
@@ -143,10 +175,10 @@
             </div>
             <div class="setting-row">
                 <label for="transparency-slider">Transp:</label>
-                <input type="range" id="transparency-slider" min="0" max="80" step="1" value="30" title="Higher values make the window more transparent">
+                <input type="range" id="transparency-slider" min="0" max="100" step="1" value="30" title="Adjust panel background opacity; text remains fully visible">
                 <span id="transparency-value" class="range-value">30%</span>
             </div>
-            <div class="audio-input-help">Higher percentages make the window more transparent (maximum 80%).</div>
+            <div class="audio-input-help">Adjusts the panel background only; text stays opaque. Press ⌘/Ctrl+Shift+0 to reset the background.</div>
             <div id="transparency-error" class="audio-input-error" role="status"></div>
             <div class="setting-row">
                 <label>Level:</label>

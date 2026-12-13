@@ -5,6 +5,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onTranscription: (callback) => ipcRenderer.on('transcription', callback),
     onResponse: (callback) => ipcRenderer.on('response', callback),
     generateResponse: (text, history) => ipcRenderer.invoke('generate-response', text, history),
+    getProviderQuotas: () => ipcRenderer.invoke('get-provider-quotas'),
+    getOpenRouterManagementKeyStatus: () => ipcRenderer.invoke('get-openrouter-management-key-status'),
+    saveOpenRouterManagementKey: (key) => ipcRenderer.invoke('save-openrouter-management-key', key),
+    removeOpenRouterManagementKey: () => ipcRenderer.invoke('remove-openrouter-management-key'),
 
     // Screen capture + vision analysis (Parakeet AI-style)
     captureScreen: () => ipcRenderer.invoke('capture-screen'),
@@ -21,6 +25,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getTransparency: () => ipcRenderer.invoke('get-transparency'),
     setTransparency: (percent) => ipcRenderer.invoke('set-transparency', percent),
     previewTransparency: (percent) => ipcRenderer.send('preview-transparency', percent),
+    onTransparencyChange: (callback) => ipcRenderer.on('transparency-changed', (_event, percent) => callback(percent)),
     selectResume: () => ipcRenderer.invoke('select-resume'),
     getResumeInfo: () => ipcRenderer.invoke('get-resume-info'),
     removeResume: () => ipcRenderer.invoke('remove-resume'),
