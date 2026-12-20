@@ -1,7 +1,17 @@
 import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2';
+import { isSpeechFrame, mixAudioToMono, peakAbs, rms } from './audio-utils.mjs';
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
+
+// Surface any uncaught error instead of silently dying (which makes the UI
+// look frozen: unclickable, models stuck on "Loading…").
+window.addEventListener('error', (event) => {
+  console.error('[Renderer] Uncaught error:', event.error || event.message);
+});
+window.addEventListener('unhandledrejection', (event) => {
+  console.error('[Renderer] Unhandled rejection:', event.reason);
+});
 
 // ─── DOM References ──────────────────────────────────────────────────
 const messagesContainer = document.getElementById('messages');
@@ -10,6 +20,9 @@ const statusText = document.getElementById('status-text');
 const statusBadge = document.getElementById('status-badge');
 const startBtn = document.getElementById('start-btn');
 const clearBtn = document.getElementById('clear-btn');
+const followupForm = document.getElementById('followup-form');
+const followupInput = document.getElementById('followup-input');
+const followupSendBtn = document.getElementById('followup-send');
 const loadingIndicator = document.getElementById('loading-indicator');
 const loadingText = document.getElementById('loading-text');
 
@@ -26,6 +39,7 @@ const transparencyValue = document.getElementById('transparency-value');
 const transparencyError = document.getElementById('transparency-error');
 const audioInputError = document.getElementById('audio-input-error');
 const audioLevelBar = document.getElementById('audio-level-bar');
+const audioLevelValue = document.getElementById('audio-level-value');
 const minimizeShortcutInput = document.getElementById('minimize-shortcut');
 const shortcutError = document.getElementById('shortcut-error');
 const pauseShortcutInput = document.getElementById('pause-shortcut');
@@ -39,57 +53,111 @@ const openRouterManagementKeyInput = document.getElementById('openrouter-managem
 const saveOpenRouterKeyBtn = document.getElementById('save-openrouter-key-btn');
 const removeOpenRouterKeyBtn = document.getElementById('remove-openrouter-key-btn');
 const openRouterKeyStatus = document.getElementById('openrouter-key-status');
+const listeningAgentSelect = document.getElementById('listening-agent');
+const captureAgentSelect = document.getElementById('capture-agent');
+const listeningAgentStatus = document.getElementById('listening-agent-status');
+const captureAgentStatus = document.getElementById('capture-agent-status');
+const textAgentSelect = document.getElementById('text-agent');
+const textAgentStatus = document.getElementById('text-agent-status');
+const followupShortcutInput = document.getElementById('followup-shortcut');
+const followupShortcutError = document.getElementById('followup-shortcut-error');
+
+async function saveAgentSelection(task, select, status) {
+  try {
+    const selection = JSON.parse(select.value);
+    await window.electronAPI.setAgentSelection(task, selection);
+    status.classList.remove('error');
+    status.textContent = selection.provider === 'auto'
+      ? 'Using the recommended fallback order.'
+      : `Primary: ${select.selectedOptions[0]?.textContent}. Configured providers remain available as fallbacks.`;
+  } catch (error) {
+    console.error(`[Settings] Could not save ${task} AI model:`, error);
+    status.classList.add('error');
+    status.textContent = `Could not save selection: ${error.message}`;
+  }
+}
+
+async function loadAgentOptions() {
+  try {
+    const config = await window.electronAPI.getAgentOptions();
+    const populate = (select, options, selected) => {
+      select.replaceChildren(...options.map((option) => {
+        const element = document.createElement('option');
+        element.value = JSON.stringify({ provider: option.provider, model: option.model });
+        element.textContent = option.label;
+        return element;
+      }));
+      const selectedValue = JSON.stringify(selected);
+      select.value = [...select.options].some((option) => option.value === selectedValue)
+        ? selectedValue
+        : JSON.stringify({ provider: 'auto', model: 'auto' });
+    };
+
+    populate(listeningAgentSelect, config.text, config.selectedTextAgent);
+    populate(textAgentSelect, config.text, config.selectedTextAgent);
+    populate(captureAgentSelect, config.vision, config.selectedVisionAgent);
+    const syncTextSelects = (source) => {
+      textAgentSelect.value = source.value;
+      listeningAgentSelect.value = source.value;
+    };
+    listeningAgentSelect.addEventListener('change', () => {
+      saveAgentSelection('text', listeningAgentSelect, listeningAgentStatus);
+      syncTextSelects(listeningAgentSelect);
+    });
+    textAgentSelect.addEventListener('change', () => {
+      saveAgentSelection('text', textAgentSelect, textAgentStatus);
+      syncTextSelects(textAgentSelect);
+    });
+    captureAgentSelect.addEventListener('change', () => {
+      saveAgentSelection('vision', captureAgentSelect, captureAgentStatus);
+    });
+  } catch (error) {
+    console.error('[Settings] Could not load AI model choices:', error);
+    listeningAgentSelect.replaceChildren(new Option('Could not load models', ''));
+    captureAgentSelect.replaceChildren(new Option('Could not load models', ''));
+    listeningAgentStatus.textContent = `Could not load model choices: ${error.message}`;
+    captureAgentStatus.textContent = `Could not load model choices: ${error.message}`;
+    listeningAgentStatus.classList.add('error');
+    captureAgentStatus.classList.add('error');
+  }
+}
 
 // ─── Audio config ────────────────────────────────────────────────────
-const END_PAUSE_MS = 800;
-const MIN_UTTERANCE_SEC = 0.3;
-const MAX_UTTERANCE_SEC = 30;
+const END_PAUSE_MS = 750;
+const MIN_UTTERANCE_SEC = 0.6;
+const MIN_ACTIVE_SPEECH_MS = 250;
+const MAX_UTTERANCE_SEC = 12;
 const SPEECH_PEAK = 0.006;
 const SILENCE_PEAK = 0.003;
+const SPEECH_RMS = 0.0015;
+const SILENCE_RMS = 0.00075;
 const LOOPBACK_SPEECH_PEAK = 0.0015;
 const LOOPBACK_SILENCE_PEAK = 0.00075;
+const LOOPBACK_SPEECH_RMS = 0.0005;
+const LOOPBACK_SILENCE_RMS = 0.00025;
 const AUDIO_INPUT_STORAGE_KEY = 'silentguide-audio-input';
-const AUDIO_LOOPBACK_STORAGE_KEY = 'silentguide-audio-loopback';
 
 function isBlackHoleInputSelected() {
   const label = audioInputSelect.selectedOptions[0]?.textContent || '';
-  return /blackhole/i.test(label) || localStorage.getItem(AUDIO_LOOPBACK_STORAGE_KEY) === 'true';
+  return /blackhole/i.test(label);
 }
 
 function saveAudioInputSelection() {
   const selectedInput = audioInputSelect.value;
-  const label = audioInputSelect.selectedOptions[0]?.textContent || '';
   if (selectedInput) {
     localStorage.setItem(AUDIO_INPUT_STORAGE_KEY, selectedInput);
   } else {
     localStorage.removeItem(AUDIO_INPUT_STORAGE_KEY);
   }
-  if (/blackhole/i.test(label)) {
-    localStorage.setItem(AUDIO_LOOPBACK_STORAGE_KEY, 'true');
-  } else {
-    localStorage.removeItem(AUDIO_LOOPBACK_STORAGE_KEY);
-  }
 }
 
-function peakAbs(samples) {
-  let m = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const a = Math.abs(samples[i]);
-    if (a > m) m = a;
+async function getMicrophoneAccessStatus() {
+  try {
+    return await window.electronAPI.getMicrophoneAccessStatus();
+  } catch (error) {
+    console.error('[Audio] Could not read microphone access status:', error);
+    return 'unavailable';
   }
-  return m;
-}
-
-function mixAudioToMono(inputBuffer) {
-  const channelCount = inputBuffer.numberOfChannels;
-  const samples = new Float32Array(inputBuffer.length);
-  for (let channel = 0; channel < channelCount; channel++) {
-    const channelData = inputBuffer.getChannelData(channel);
-    for (let i = 0; i < channelData.length; i++) {
-      samples[i] += channelData[i] / channelCount;
-    }
-  }
-  return samples;
 }
 
 // ─── UI Helpers ──────────────────────────────────────────────────────
@@ -193,15 +261,21 @@ let transcriber;
 let audioContext;
 let scriptProcessor;
 let mediaStream;
+let audioSignalTimeout;
 let listeningPaused = true;
 const pauseBtn = document.getElementById('pause-btn');
 
 async function loadTranscriber() {
   try {
-    return await pipeline('automatic-speech-recognition', 'Xenova/whisper-tiny.en', { device: 'webgpu' });
-  } catch (e) {
-    console.warn('[STT] WebGPU init failed, using WASM:', e.message);
-    return pipeline('automatic-speech-recognition', 'Xenova/whisper-tiny.en', { device: 'wasm' });
+    return await pipeline('automatic-speech-recognition', 'Xenova/whisper-base.en', { device: 'webgpu' });
+  } catch (webgpuError) {
+    console.warn('[STT] Whisper base WebGPU init failed, using WASM:', webgpuError.message);
+    try {
+      return await pipeline('automatic-speech-recognition', 'Xenova/whisper-base.en', { device: 'wasm' });
+    } catch (wasmError) {
+      console.error('[STT] Whisper base WASM init failed, falling back to tiny:', wasmError.message);
+      return pipeline('automatic-speech-recognition', 'Xenova/whisper-tiny.en', { device: 'wasm' });
+    }
   }
 }
 
@@ -226,8 +300,15 @@ async function transcribeAndRespond(merged) {
   if (listeningPaused) return;
   const sampleRate = audioContext.sampleRate;
   const sec = merged.length / sampleRate;
-  console.log(`[STT] Utterance ${sec.toFixed(2)}s @ ${sampleRate} Hz`);
-  if (peakAbs(merged) < 0.0004) return;
+  const utterancePeak = peakAbs(merged);
+  const utteranceRms = rms(merged);
+  const rmsDbfs = utteranceRms > 0 ? (20 * Math.log10(utteranceRms)).toFixed(1) : '-inf';
+  console.log(
+    `[STT] Utterance ${sec.toFixed(2)}s @ ${sampleRate} Hz, ` +
+    `peak ${utterancePeak.toFixed(5)}, RMS ${rmsDbfs} dBFS`,
+  );
+  if (utterancePeak < 0.0001) return;
+  setStatus('analyzing', 'Transcribing captured audio…', 'STT', 'audio');
 
   let data16k = await resampleTo16k(merged, sampleRate);
 
@@ -241,36 +322,36 @@ async function transcribeAndRespond(merged) {
     data16k[i] -= mean;
   }
 
-  // Auto-gain normalization: amplify quiet audio so Whisper can hear it
-  let maxAmp = 0;
-  for (let i = 0; i < data16k.length; i++) {
-    const abs = Math.abs(data16k[i]);
-    if (abs > maxAmp) maxAmp = abs;
-  }
-  if (maxAmp > 0 && maxAmp < 0.9) {
-    const multiplier = Math.min(0.9 / maxAmp, 50.0); // Amplify up to 50x safely
-    for (let i = 0; i < data16k.length; i++) {
-      data16k[i] *= multiplier;
-    }
-  }
-
   try {
-    const result = await transcriber(data16k, { language: 'english', task: 'transcribe' });
+    const options = { language: 'english', task: 'transcribe' };
+    const result = await transcriber(data16k, options);
     const text = (result && result.text && result.text.trim()) ? result.text.trim() : '';
     console.log('[STT] Text:', text || '(empty)');
-    if (!text || listeningPaused) return;
+    if (listeningPaused) return;
+    if (!text) {
+      setStatus(
+        'listening',
+        `No speech recognized (peak ${utterancePeak > 0 ? (20 * Math.log10(utterancePeak)).toFixed(1) : '-inf'} / RMS ${rmsDbfs} dBFS)`,
+        'STT',
+        'audio',
+      );
+      return;
+    }
     addMessage(text, 'user');
-    await generateTextResponse(text);
+    void generateTextResponse(text);
   } catch (e) {
     console.error('[STT] Error:', e);
+    if (!listeningPaused) {
+      setStatus('error', 'Transcription failed — check console', 'STT', 'audio');
+    }
   }
 }
 
 async function initSTT() {
   setStatus('', 'Loading Whisper model…', null);
   try {
-    transcriber = await loadTranscriber();
     await populateAudioDevices();
+    transcriber = await loadTranscriber();
     if (listeningPaused) {
       setPausedStatus(
         audioInputSelect.value
@@ -289,7 +370,12 @@ async function initSTT() {
 
 async function startRecording() {
   if (listeningPaused) return;
+  if (audioSignalTimeout) {
+    clearTimeout(audioSignalTimeout);
+    audioSignalTimeout = null;
+  }
   const selectedInput = audioInputSelect.value;
+  const selectedInputLabel = audioInputSelect.selectedOptions[0]?.textContent || 'Unknown input';
   const isLoopbackInput = isBlackHoleInputSelected();
   if (!selectedInput) {
     setPausedStatus('Select an audio input in Settings');
@@ -308,6 +394,7 @@ async function startRecording() {
         echoCancellation: false,
         noiseSuppression: !isLoopbackInput,
         autoGainControl: !isLoopbackInput,
+        channelCount: { ideal: isLoopbackInput ? 2 : 1 },
       },
     };
 
@@ -319,15 +406,22 @@ async function startRecording() {
     const audioTrack = mediaStream.getAudioTracks()[0];
     if (!audioTrack) throw new Error('The selected input returned no audio track.');
     const trackSettings = audioTrack.getSettings();
-    const inputChannelCount = Math.min(2, Math.max(1, trackSettings.channelCount || 1));
+    const inputChannelCount = Math.min(
+      2,
+      Math.max(1, trackSettings.channelCount || (isLoopbackInput ? 2 : 1)),
+    );
     const speechPeak = isLoopbackInput ? LOOPBACK_SPEECH_PEAK : SPEECH_PEAK;
     const silencePeak = isLoopbackInput ? LOOPBACK_SILENCE_PEAK : SILENCE_PEAK;
+    const speechRms = isLoopbackInput ? LOOPBACK_SPEECH_RMS : SPEECH_RMS;
+    const silenceRms = isLoopbackInput ? LOOPBACK_SILENCE_RMS : SILENCE_RMS;
     const capturedStream = mediaStream;
+    let maxPeak = 0;
     console.info(
-      `[Audio] Capturing ${audioInputSelect.selectedOptions[0]?.textContent || 'selected input'} ` +
+      `[Audio] Capturing ${selectedInputLabel} ` +
       `(${inputChannelCount} channel${inputChannelCount === 1 ? '' : 's'}${trackSettings.sampleRate ? `, ${trackSettings.sampleRate} Hz` : ''})`,
     );
     if (audioInputError) audioInputError.textContent = '';
+    statusText.title = '';
     audioTrack.addEventListener('ended', () => {
       if (mediaStream !== capturedStream || listeningPaused) return;
       stopAudioCapture();
@@ -371,7 +465,7 @@ async function startRecording() {
     if (window.currentMute) window.currentMute.disconnect();
 
     const source = audioContext.createMediaStreamSource(mediaStream);
-    const bufferSize = 4096;
+    const bufferSize = 2048;
     scriptProcessor = audioContext.createScriptProcessor(bufferSize, inputChannelCount, 1);
     
     // Mute the AudioContext path to prevent loud double-audio,
@@ -392,13 +486,41 @@ async function startRecording() {
     let utteranceChunks = [];
     let speechActive = false;
     let silenceMs = 0;
+    let utteranceSampleCount = 0;
+    let activeSpeechMs = 0;
+    let processedAudioFrames = 0;
+    let noSignalMessage = '';
 
     scriptProcessor.onaudioprocess = (e) => {
+      processedAudioFrames++;
       const copy = mixAudioToMono(e.inputBuffer);
       const peak = peakAbs(copy);
+      maxPeak = Math.max(maxPeak, peak);
+      const frameRms = rms(copy);
+      const speechFrame = isSpeechFrame(peak, frameRms, speechPeak, speechRms);
+      const silenceFrame = peak < silencePeak && frameRms < silenceRms;
+
+      if (peak > 0.00001) {
+        if (audioSignalTimeout) {
+          clearTimeout(audioSignalTimeout);
+          audioSignalTimeout = null;
+        }
+        if (noSignalMessage && statusText.textContent === noSignalMessage) {
+          setStatus(
+            'listening',
+            isLoopbackInput ? 'Listening to system audio…' : 'Listening to microphone…',
+            'AUDIO',
+            'audio',
+          );
+          if (audioInputError) audioInputError.textContent = '';
+        }
+        noSignalMessage = '';
+        statusText.title = '';
+      }
 
       if (audioLevelBar) {
-        let pct = Math.min(100, (peak / 0.1) * 100);
+        const meterReference = isLoopbackInput ? 0.02 : 0.1;
+        const pct = Math.min(100, (peak / meterReference) * 100);
         audioLevelBar.style.width = pct + '%';
         if (peak >= speechPeak) {
           audioLevelBar.style.background = '#22c55e';
@@ -406,22 +528,71 @@ async function startRecording() {
           audioLevelBar.style.background = '#71717a';
         }
       }
+      if (audioLevelValue) {
+        const dbfs = peak > 0 ? 20 * Math.log10(peak) : Number.NEGATIVE_INFINITY;
+        audioLevelValue.textContent = Number.isFinite(dbfs) ? `${dbfs.toFixed(1)} dBFS` : '-inf dBFS';
+      }
 
       if (!speechActive) {
-        if (peak >= speechPeak) { speechActive = true; silenceMs = 0; utteranceChunks = [copy]; }
+        if (speechFrame) {
+          speechActive = true;
+          silenceMs = 0;
+          utteranceChunks = [copy];
+          utteranceSampleCount = copy.length;
+          activeSpeechMs = blockMs;
+        }
         return;
       }
       utteranceChunks.push(copy);
-      if (peak >= silencePeak) { silenceMs = 0; } else { silenceMs += blockMs; }
+      utteranceSampleCount += copy.length;
+      if (speechFrame) activeSpeechMs += blockMs;
+      if (!silenceFrame) { silenceMs = 0; } else { silenceMs += blockMs; }
 
-      const totalSec = utteranceChunks.reduce((a, c) => a + c.length, 0) / sampleRate;
+      const totalSec = utteranceSampleCount / sampleRate;
       if ((silenceMs >= END_PAUSE_MS && totalSec >= MIN_UTTERANCE_SEC) || totalSec >= MAX_UTTERANCE_SEC) {
         const merged = mergeChunks(utteranceChunks);
-        speechActive = false; silenceMs = 0; utteranceChunks = [];
-        utteranceQueue.push(merged);
-        drainUtteranceQueue();
+        if (activeSpeechMs >= MIN_ACTIVE_SPEECH_MS) {
+          utteranceQueue.push(merged);
+          drainUtteranceQueue();
+        }
+        speechActive = false;
+        silenceMs = 0;
+        utteranceChunks = [];
+        utteranceSampleCount = 0;
+        activeSpeechMs = 0;
       }
     };
+
+    audioSignalTimeout = setTimeout(async () => {
+      if (mediaStream !== capturedStream || listeningPaused) return;
+      const permissionStatus = await getMicrophoneAccessStatus();
+      if (mediaStream !== capturedStream || listeningPaused) return;
+      if (maxPeak > 0.00001) {
+        audioSignalTimeout = null;
+        return;
+      }
+      const peakDbfs = maxPeak > 0 ? `${(20 * Math.log10(maxPeak)).toFixed(1)} dBFS` : '-inf dBFS';
+      const trackState = `${audioTrack.readyState}${audioTrack.muted ? ', muted' : ', unmuted'}`;
+      const channelCount = trackSettings.channelCount || inputChannelCount;
+      const sampleRate = trackSettings.sampleRate || audioContext.sampleRate;
+      const deviceMatch = selectedInput === 'default' || !trackSettings.deviceId
+        ? ''
+        : `; selected device ID match: ${trackSettings.deviceId === selectedInput ? 'yes' : 'no'}`;
+      const diagnostic =
+        `Selected: ${selectedInputLabel}; opened: ${audioTrack.label || 'unknown'}; ` +
+        `track: ${trackState}, ${channelCount}ch at ${sampleRate} Hz; ` +
+        `frames: ${processedAudioFrames}; peak: ${peakDbfs}; ` +
+        `macOS microphone access: ${permissionStatus}${deviceMatch}.`;
+      if (audioInputError) audioInputError.textContent = diagnostic;
+      statusText.title = diagnostic;
+      noSignalMessage = processedAudioFrames === 0
+        ? 'Audio connected, but no processing frames arrived. Retry listening or reselect the input.'
+        : isLoopbackInput
+          ? `No signal from BlackHole (${peakDbfs}). See Settings for capture diagnostics.`
+          : 'No microphone signal. Check the selected input and macOS microphone permission.';
+      setStatus('error', noSignalMessage, 'AUDIO', 'audio');
+      audioSignalTimeout = null;
+    }, 3000);
 
     setStatus(
       'listening',
@@ -434,12 +605,20 @@ async function startRecording() {
     stopAudioCapture();
     listeningPaused = true;
     const errorMessage = e instanceof Error ? e.message : String(e);
-    if (audioInputError) audioInputError.textContent = errorMessage;
+    const permissionStatus = await getMicrophoneAccessStatus();
+    if (audioInputError) {
+      audioInputError.textContent =
+        `${errorMessage} (macOS microphone access: ${permissionStatus})`;
+    }
     setAudioInputErrorStatus();
   }
 }
 
 function stopAudioCapture() {
+  if (audioSignalTimeout) {
+    clearTimeout(audioSignalTimeout);
+    audioSignalTimeout = null;
+  }
   const processor = scriptProcessor || window.currentScriptProcessor;
   if (processor) {
     processor.onaudioprocess = null;
@@ -458,6 +637,7 @@ function stopAudioCapture() {
   window.currentScriptProcessor = null;
   window.currentMute = null;
   if (audioLevelBar) audioLevelBar.style.width = '0%';
+  if (audioLevelValue) audioLevelValue.textContent = '-- dBFS';
 }
 
 function setAudioInputErrorStatus() {
@@ -477,6 +657,7 @@ function setPausedStatus(message = 'Listening paused') {
     pauseBtn.title = 'Resume listening';
   }
   if (audioLevelBar) audioLevelBar.style.width = '0%';
+  if (audioLevelValue) audioLevelValue.textContent = '-- dBFS';
 }
 
 function setListeningStatus() {
@@ -500,6 +681,10 @@ async function resumeListening() {
     setPausedStatus('Select an audio input in Settings');
     return;
   }
+  if (!transcriber) {
+    setPausedStatus('Whisper is still loading — try again shortly');
+    return;
+  }
   saveAudioInputSelection();
   listeningPaused = false;
   setListeningStatus();
@@ -508,20 +693,66 @@ async function resumeListening() {
 
 // ─── Conversation history ────────────────────────────────────────────
 let conversationHistory = [];
+let pendingResponseCount = 0;
+
+function updateResponseStatus() {
+  followupSendBtn.disabled = pendingResponseCount > 0 || !followupInput.value.trim();
+  if (listeningPaused) return;
+  if (pendingResponseCount > 0) {
+    setStatus('analyzing', 'Generating answer…', 'AI', 'audio');
+    return;
+  }
+  setStatus(
+    'listening',
+    isBlackHoleInputSelected() ? 'Listening to system audio…' : 'Listening to microphone…',
+    'AUDIO',
+    'audio',
+  );
+}
 
 async function generateTextResponse(text) {
+  const history = conversationHistory.slice(-10);
+  const userMessage = { role: 'user', content: text };
+  conversationHistory.push(userMessage);
+  if (conversationHistory.length > 20) conversationHistory = conversationHistory.slice(-20);
+  pendingResponseCount++;
+  updateResponseStatus();
+
   try {
-    const history = conversationHistory.slice(-10);
     const response = await window.electronAPI.generateResponse(text, history);
     addMessage(response, 'assistant');
-    conversationHistory.push({ role: 'user', content: text });
-    conversationHistory.push({ role: 'assistant', content: response });
-    if (conversationHistory.length > 20) conversationHistory = conversationHistory.slice(-20);
+    const userMessageIndex = conversationHistory.indexOf(userMessage);
+    if (userMessageIndex !== -1) {
+      conversationHistory.splice(userMessageIndex + 1, 0, { role: 'assistant', content: response });
+      if (conversationHistory.length > 20) conversationHistory = conversationHistory.slice(-20);
+    }
   } catch (error) {
     console.error('LLM Error:', error);
     addMessage('Failed to generate response.', 'assistant');
+  } finally {
+    pendingResponseCount--;
+    updateResponseStatus();
   }
 }
+
+followupForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const text = followupInput.value.trim();
+  if (!text || pendingResponseCount > 0) return;
+
+  addMessage(text, 'user');
+  followupInput.value = '';
+  updateResponseStatus();
+  void generateTextResponse(text);
+});
+
+followupInput.addEventListener('input', updateResponseStatus);
+followupInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    followupForm.requestSubmit();
+  }
+});
 
 // ─── Screen Capture + Vision (NEW) ───────────────────────────────────
 let isCapturing = false;
@@ -529,6 +760,7 @@ let isCapturing = false;
 async function startCapture() {
   if (isCapturing) return;
   isCapturing = true;
+  releaseLocalCursorLock();
 
   setLoading(true, 'Capturing screen…');
   setStatus('analyzing', 'Capturing…', 'VISION', 'vision');
@@ -672,6 +904,8 @@ function renderProviderQuotas(quotas) {
       opencode: 'OpenCode',
       gemini: 'Gemini',
       openai: 'OpenAI',
+      qwen: 'Alibaba Qwen (Model Studio)',
+      cloudflare: 'Cloudflare Workers AI',
     }[quota.provider] || quota.provider;
     const useLabel = quota.uses.join(', ');
     const row = document.createElement('div');
@@ -843,7 +1077,15 @@ function acceleratorKeyFromEvent(event) {
   return specialKeys[key] || null;
 }
 
+// Shortcut-capture fields: because the overlay window is non-focusable, DOM
+// keydown events never reach these inputs. Keystrokes arrive instead via the
+// global capture helper (onTextCaptureInput), which we drive here.
+const shortcutCaptureFields = new Map(); // el -> { save, error }
+
 function bindShortcutCapture(input, errorElement, saveShortcut) {
+  shortcutCaptureFields.set(input, { save: saveShortcut, error: errorElement });
+
+  // Fallback path for platforms where the window can receive keyboard focus.
   input.addEventListener('keydown', async (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -890,6 +1132,60 @@ bindShortcutCapture(minimizeShortcutInput, shortcutError, (shortcut) =>
 bindShortcutCapture(pauseShortcutInput, pauseShortcutError, (shortcut) =>
   window.electronAPI.setPauseShortcut(shortcut));
 
+if (followupShortcutInput && followupShortcutError) {
+  bindShortcutCapture(followupShortcutInput, followupShortcutError, (shortcut) =>
+    window.electronAPI.setFollowupShortcut(shortcut));
+  loadShortcut(followupShortcutInput, () => window.electronAPI.getFollowupShortcut());
+}
+
+const scrollShortcutBindings = [
+  ['scroll-up-shortcut', 'scroll-up-shortcut-error', 'up'],
+  ['scroll-down-shortcut', 'scroll-down-shortcut-error', 'down'],
+  ['scroll-left-shortcut', 'scroll-left-shortcut-error', 'left'],
+  ['scroll-right-shortcut', 'scroll-right-shortcut-error', 'right'],
+];
+for (const [inputId, errorId, direction] of scrollShortcutBindings) {
+  const input = document.getElementById(inputId);
+  const errorElement = document.getElementById(errorId);
+  if (!input) continue;
+  bindShortcutCapture(input, errorElement, (shortcut) =>
+    window.electronAPI.setScrollShortcut(direction, shortcut));
+  (async () => {
+    try {
+      const shortcuts = await window.electronAPI.getScrollShortcuts();
+      if (shortcuts && shortcuts[direction]) {
+        input.value = formatShortcut(shortcuts[direction]);
+      }
+    } catch (error) {
+      console.error(`[Settings] Could not load scroll shortcut (${direction}):`, error);
+    }
+  })();
+}
+
+const moveShortcutBindings = [
+  ['move-up-shortcut', 'move-up-shortcut-error', 'up'],
+  ['move-down-shortcut', 'move-down-shortcut-error', 'down'],
+  ['move-left-shortcut', 'move-left-shortcut-error', 'left'],
+  ['move-right-shortcut', 'move-right-shortcut-error', 'right'],
+];
+for (const [inputId, errorId, direction] of moveShortcutBindings) {
+  const input = document.getElementById(inputId);
+  const errorElement = document.getElementById(errorId);
+  if (!input) continue;
+  bindShortcutCapture(input, errorElement, (shortcut) =>
+    window.electronAPI.setMoveShortcut(direction, shortcut));
+  (async () => {
+    try {
+      const shortcuts = await window.electronAPI.getMoveShortcuts();
+      if (shortcuts && shortcuts[direction]) {
+        input.value = formatShortcut(shortcuts[direction]);
+      }
+    } catch (error) {
+      console.error(`[Settings] Could not load move shortcut (${direction}):`, error);
+    }
+  })();
+}
+
 loadShortcut(minimizeShortcutInput, () => window.electronAPI.getMinimizeShortcut());
 loadShortcut(pauseShortcutInput, () => window.electronAPI.getPauseShortcut());
 loadResumeInfo();
@@ -898,6 +1194,173 @@ loadResumeInfo();
 window.electronAPI.onTriggerCapture(() => {
   startCapture();
 });
+
+// Keyboard scroll commands (no mouse): up/down for conversation, left/right for code blocks.
+// Scrolling is smooth and incremental (little by little); mouse-wheel scrolling is untouched.
+window.electronAPI.onScrollCommand((direction) => {
+  const scroller = document.getElementById('messages-scroll');
+  if (!scroller) return;
+  if (direction === 'up' || direction === 'down') {
+    const amount = Math.max(48, Math.round(scroller.clientHeight * 0.12));
+    scroller.scrollBy({ top: direction === 'up' ? -amount : amount, behavior: 'smooth' });
+    return;
+  }
+  // left/right: scroll code blocks horizontally (all visible <pre> blocks shift together).
+  const step = 72;
+  const delta = direction === 'left' ? -step : step;
+  let movedAny = false;
+  scroller.querySelectorAll('.message pre').forEach((pre) => {
+    if (pre.scrollWidth > pre.clientWidth) {
+      pre.scrollBy({ left: delta, behavior: 'smooth' });
+      movedAny = true;
+    }
+  });
+  if (!movedAny) {
+    scroller.scrollBy({ left: delta, behavior: 'smooth' });
+  }
+});
+
+// Global-hold scroll ticks (driven by the main process from the native helper).
+window.electronAPI.onScrollStep((direction) => {
+  scrollHoldTick(direction);
+});
+
+// ─── Keyboard hold actions (no mouse) ─────────────────────────────────
+// Single press = one step; holding the key = smooth continuous action.
+// Note: hold detection uses DOM key events, so the overlay window must have
+// keyboard focus (click once into the panel) for holds to engage. Single
+// presses also work via global shortcuts.
+const MOVE_HOLD_PX = 10;
+const SCROLL_HOLD_TICK_MS = 30;
+const MOVE_HOLD_TICK_MS = 25;
+let moveShortcutsState = {};
+let scrollShortcutsState = {};
+let moveHoldTimer = null;
+let scrollHoldTimer = null;
+
+async function loadShortcutStates() {
+  try {
+    moveShortcutsState = (await window.electronAPI.getMoveShortcuts()) || {};
+  } catch (error) {
+    console.error('[Settings] Could not load move shortcuts:', error);
+    moveShortcutsState = {};
+  }
+  try {
+    scrollShortcutsState = (await window.electronAPI.getScrollShortcuts()) || {};
+  } catch (error) {
+    console.error('[Settings] Could not load scroll shortcuts:', error);
+    scrollShortcutsState = {};
+  }
+}
+
+function acceleratorKeyFromEventFor(event) {
+  const key = acceleratorKeyFromEvent(event);
+  if (!key) return null;
+  const parts = [];
+  if (event.metaKey || event.ctrlKey) parts.push('CommandOrControl');
+  if (event.altKey) parts.push('Alt');
+  if (event.shiftKey) parts.push('Shift');
+  parts.push(key);
+  return parts.join('+');
+}
+
+function directionForShortcut(event, map) {
+  const accel = acceleratorKeyFromEventFor(event);
+  if (!accel) return null;
+  for (const direction of ['up', 'down', 'left', 'right']) {
+    if (map[direction] === accel) return direction;
+  }
+  return null;
+}
+
+function stopHold(kind) {
+  if (kind === 'move' && moveHoldTimer) {
+    clearInterval(moveHoldTimer);
+    moveHoldTimer = null;
+  } else if (kind === 'scroll' && scrollHoldTimer) {
+    clearInterval(scrollHoldTimer);
+    scrollHoldTimer = null;
+  }
+}
+
+function stopAllHolds() {
+  stopHold('move');
+  stopHold('scroll');
+}
+
+function scrollHoldTick(direction) {
+  const scroller = document.getElementById('messages-scroll');
+  if (!scroller) return;
+  if (direction === 'up' || direction === 'down') {
+    const delta = Math.max(28, Math.round(scroller.clientHeight * 0.05));
+    scroller.scrollBy({ top: direction === 'up' ? -delta : delta });
+    return;
+  }
+  const delta = 36;
+  let movedAny = false;
+  scroller.querySelectorAll('.message pre').forEach((pre) => {
+    if (pre.scrollWidth > pre.clientWidth) {
+      pre.scrollLeft += direction === 'left' ? -delta : delta;
+      movedAny = true;
+    }
+  });
+  if (!movedAny) {
+    scroller.scrollBy({ left: direction === 'left' ? -delta : delta });
+  }
+}
+
+document.addEventListener('keydown', (event) => {
+  const moveDir = directionForShortcut(event, moveShortcutsState);
+  const scrollDir = directionForShortcut(event, scrollShortcutsState);
+
+  if (scrollDir) {
+    event.preventDefault();
+    if (!scrollHoldTimer) scrollHoldTick(scrollDir);
+    stopHold('scroll');
+    scrollHoldTimer = setInterval(() => scrollHoldTick(scrollDir), SCROLL_HOLD_TICK_MS);
+    return;
+  }
+
+  if (moveDir) {
+    event.preventDefault();
+    const deltas = {
+      up: [0, -MOVE_HOLD_PX],
+      down: [0, MOVE_HOLD_PX],
+      left: [-MOVE_HOLD_PX, 0],
+      right: [MOVE_HOLD_PX, 0],
+    };
+    const [dx, dy] = deltas[moveDir];
+    if (!moveHoldTimer) {
+      window.electronAPI.moveWindowBy(dx, dy);
+    }
+    stopHold('move');
+    moveHoldTimer = setInterval(() => window.electronAPI.moveWindowBy(dx, dy), MOVE_HOLD_TICK_MS);
+  }
+});
+
+document.addEventListener('keyup', (event) => {
+  if (
+    directionForShortcut(event, moveShortcutsState) ||
+    directionForShortcut(event, scrollShortcutsState)
+  ) {
+    stopAllHolds();
+  }
+});
+
+window.addEventListener('blur', () => {
+  stopAllHolds();
+  // Don't let transient blur events disarm capture while ask-mode is active.
+  if (!askModeActive) setTextCapture(false);
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    stopAllHolds();
+    askModeActive = false;
+    setTextCapture(false);
+  }
+});
+
+loadShortcutStates();
 
 // ─── Audio Settings UI ───────────────────────────────────────────────
 let currentGainNode = null;
@@ -909,9 +1372,22 @@ async function populateAudioDevices() {
     const savedInput = localStorage.getItem(AUDIO_INPUT_STORAGE_KEY);
     const currentInput = savedInput || '';
     const currentOutput = audioOutputSelect.value;
+    const defaultInput = devices.find(
+      device => device.kind === 'audioinput' && device.deviceId === 'default',
+    );
+    const defaultInputName = (defaultInput?.label || '')
+      .replace(/^Default\s*[-—]\s*/i, '')
+      .trim();
 
     audioInputSelect.innerHTML =
-      '<option value="">Choose audio input</option><option value="default">Default microphone</option>';
+      '<option value="">Choose audio input</option>';
+    const defaultInputOption = document.createElement('option');
+    defaultInputOption.value = 'default';
+    defaultInputOption.textContent =
+      defaultInputName && !/^default$/i.test(defaultInputName)
+        ? `Default input (${defaultInputName})`
+        : 'Default microphone';
+    audioInputSelect.appendChild(defaultInputOption);
     audioOutputSelect.innerHTML = '<option value="default">Default</option>';
 
     devices.forEach(device => {
@@ -1023,17 +1499,60 @@ document.body.addEventListener('click', async () => {
 // and dragging moves the window itself via IPC.
 const chatContainer = document.getElementById('chat-container');
 const header = document.querySelector('.header');
+const cursorLockStatus = document.getElementById('cursor-lock-status');
 let isOverWidget = false;
 let isDragging = false;
+let cursorLockActive = false;
+let cursorLockRequestPending = false;
 let dragStartScreenX = 0;
 let dragStartScreenY = 0;
 let windowStartX = 0;
 let windowStartY = 0;
 
-// Header mousedown → start drag (get window position, record cursor)
-header.addEventListener('mousedown', async (e) => {
-  if (e.target.closest('button')) return;
+function updateCursorLockStatus(status) {
+  cursorLockStatus.textContent = status;
+  const unavailable = status.startsWith('Cursor control unavailable:');
+  cursorLockStatus.classList.toggle('error', unavailable);
+  if (unavailable || status.startsWith('Cursor lock released')) {
+    cursorLockActive = false;
+    cursorLockRequestPending = false;
+  }
+}
+
+function releaseLocalCursorLock() {
+  const shouldUnlock = cursorLockActive || cursorLockRequestPending;
+  cursorLockActive = false;
+  cursorLockRequestPending = false;
+  if (shouldUnlock) {
+    window.electronAPI.setCursorLock(false).catch((error) => {
+      console.error('[Cursor control] Could not release cursor lock:', error);
+    });
+  }
+}
+
+window.electronAPI.getCursorLockStatus()
+  .then(updateCursorLockStatus)
+  .catch((error) => console.error('[Cursor control] Could not get helper status:', error));
+window.electronAPI.onCursorLockStatus(updateCursorLockStatus);
+document.getElementById('cursor-permission-btn').addEventListener('click', async () => {
+  try {
+    const permissionGranted = await window.electronAPI.requestCursorControl();
+    if (!permissionGranted) {
+      cursorLockStatus.classList.add('error');
+    }
+  } catch (error) {
+    console.error('[Cursor control] Permission request failed:', error);
+    updateCursorLockStatus(`Cursor control unavailable: ${error.message}`);
+  }
+});
+
+// Panel mousedown → start drag (get window position, record cursor).
+// The whole panel is draggable except interactive controls and the scroll area.
+chatContainer.addEventListener('mousedown', async (e) => {
   if (e.button !== 0) return;
+  if (e.target.closest('button, select, input, textarea, a')) return;
+  if (e.target.closest('#messages-scroll, .settings-panel, .status-bar, .action-area, .capture-agent-row, .loading-indicator, #followup-form, .footer')) return;
+  releaseLocalCursorLock();
   e.preventDefault();
   // Get the current window position before starting drag
   const pos = await window.electronAPI.getWindowPosition();
@@ -1044,25 +1563,24 @@ header.addEventListener('mousedown', async (e) => {
   isDragging = true;
 });
 
-document.addEventListener('mousemove', (e) => {
-  if (isDragging) {
-    // Use screenX/screenY for absolute coords — works across window edges
-    const dx = e.screenX - dragStartScreenX;
-    const dy = e.screenY - dragStartScreenY;
-    window.electronAPI.moveWindow(windowStartX + dx, windowStartY + dy);
-    return; // Skip click-through toggle during drag
-  }
+// The overlay is ALWAYS mouse-interactive. No hover-detection or dynamic
+// click-through toggling: that mechanism repeatedly failed on macOS and made
+// parts of the UI dead. The window is non-focusable, so clicks never steal
+// focus from the background app; only keystrokes are routed via the helper.
+// NOTE: setIgnoreMouseEvents is an ipcRenderer.send (returns undefined), so it
+// must not be chained with .then/.catch — that would crash this whole script.
+try {
+  window.electronAPI.setIgnoreMouseEvents(false);
+} catch (error) {
+  console.error('[Click] Could not set ignore-mouse-events:', error);
+}
 
-  // Toggle click-through based on whether cursor is over the widget
-  const el = document.elementFromPoint(e.clientX, e.clientY);
-  const overWidget = el && (el === chatContainer || chatContainer.contains(el));
-  if (overWidget && !isOverWidget) {
-    isOverWidget = true;
-    window.electronAPI.setIgnoreMouseEvents(false);
-  } else if (!overWidget && isOverWidget) {
-    isOverWidget = false;
-    window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
-  }
+document.addEventListener('mousemove', (e) => {
+  if (!isDragging) return;
+  // Use screenX/screenY for absolute coords — works across window edges
+  const dx = e.screenX - dragStartScreenX;
+  const dy = e.screenY - dragStartScreenY;
+  window.electronAPI.moveWindow(windowStartX + dx, windowStartY + dy);
 });
 
 document.addEventListener('mouseup', () => {
@@ -1071,5 +1589,226 @@ document.addEventListener('mouseup', () => {
   }
 });
 
+function isTextEntryTarget(target) {
+  if (target instanceof HTMLTextAreaElement) return true;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  if (!(target instanceof HTMLInputElement)) return false;
+  return ['email', 'number', 'password', 'search', 'tel', 'text', 'url'].includes(target.type);
+}
+
+let textCaptureArmed = false;
+let textTarget = null;
+let askModeActive = false;
+
+function setTextCapture(armed) {
+  if (textCaptureArmed !== armed) {
+    textCaptureArmed = armed;
+    window.electronAPI.setTextCapture(armed);
+  }
+}
+
+window.electronAPI.onTextCaptureDisarmed(() => {
+  textCaptureArmed = false;
+  textTarget = null;
+});
+
+// Global shortcut → focus the follow-up box and arm typing (no mouse needed).
+// Pressing it again disarms and returns keyboard access to the background app.
+// Global shortcut → focus the follow-up box and arm typing (no mouse needed).
+// The MAIN process toggles and sends an explicit active flag each press.
+window.electronAPI.onFocusFollowup((active) => {
+  if (!active) {
+    askModeActive = false;
+    setTextCapture(false);
+    textTarget = null;
+    try {
+      document.body.focus({ preventScroll: true });
+    } catch (_) { /* ignore */ }
+    try {
+      followupInput.blur();
+    } catch (_) { /* ignore */ }
+    // Force the visual blurred state even if DOM focus lingers.
+    followupInput.classList.add('input-blurred');
+    console.log('[Ask] toggle -> off');
+    return;
+  }
+  askModeActive = true;
+  followupInput.classList.remove('input-blurred');
+  textTarget = followupInput;
+  try {
+    followupInput.focus({ preventScroll: true });
+  } catch (_) { /* ignore */ }
+  try {
+    const len = followupInput.value ? followupInput.value.length : 0;
+    followupInput.setSelectionRange(len, len);
+  } catch (_) { /* ignore */ }
+  setTextCapture(true);
+  try {
+    followupInput.scrollIntoView({ block: 'nearest' });
+  } catch (_) { /* ignore */ }
+  console.log('[Ask] toggle -> on');
+});
+
+function dispatchTextInput(el) {
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+// Handles a captured keystroke aimed at a shortcut-capture field (e.g. the
+// "Ask" / "Hide" / "Pause" inputs). Builds an accelerator from modifier flags
+// and the pressed key, then saves it through the field's handler.
+async function handleShortcutCaptureKey(payload) {
+  const field = shortcutCaptureFields.get(textTarget);
+  if (!field) return;
+
+  const special = payload.special;
+
+  if (special === 'Escape') {
+    setTextCapture(false);
+    return;
+  }
+  if (special === 'Backspace') {
+    textTarget.value = '';
+    field.error.textContent = '';
+    return;
+  }
+
+  const hasModifier = payload.cmd || payload.ctrl || payload.alt || payload.shift;
+  if (!hasModifier) {
+    field.error.textContent = 'Use at least one modifier key.';
+    return;
+  }
+
+  let keyName = payload.name || null;
+  if (!keyName) {
+    if (special) {
+      keyName = special;
+    } else if (typeof payload.chars === 'string' && payload.chars.length > 0) {
+      keyName = payload.chars.toUpperCase();
+    }
+  }
+  if (keyName === ' ') keyName = 'Space';
+  // Only accept keys Electron can register: A-Z, 0-9, F1-F24, known specials.
+  const validSpecial = new Set([
+    'Enter', 'Tab', 'Backspace', 'Escape', 'Delete', 'Insert',
+    'Home', 'End', 'PageUp', 'PageDown', 'Space', 'Left', 'Right', 'Up', 'Down',
+  ]);
+  const validKeyName =
+    keyName != null &&
+    (validSpecial.has(keyName) || /^[A-Z0-9]$/.test(keyName) || /^F([1-9]|1[0-9]|2[0-4])$/.test(keyName));
+  if (!validKeyName) {
+    field.error.textContent = 'Press a letter, number, or function key.';
+    return;
+  }
+
+  const parts = [];
+  if (payload.cmd || payload.ctrl) parts.push('CommandOrControl');
+  if (payload.alt) parts.push('Alt');
+  if (payload.shift) parts.push('Shift');
+  parts.push(keyName);
+  field.error.textContent = '';
+
+  try {
+    const result = await field.save(parts.join('+'));
+    if (result.success) {
+      textTarget.value = formatShortcut(result.shortcut);
+      // One-shot: after a successful bind, disarm capture so later typing
+      // returns to the background app.
+      setTextCapture(false);
+    } else {
+      field.error.textContent = result.error || 'Shortcut could not be registered.';
+    }
+  } catch (error) {
+    console.error('[Settings] Could not save shortcut:', error);
+    field.error.textContent = `Could not save shortcut: ${error.message}`;
+  }
+}
+
+// Handles keystrokes captured globally by the native helper while the text
+// capture is armed. Text is inserted directly into the last-clicked text field,
+// so no OS focus is ever needed (the background window keeps its focus).
+window.electronAPI.onTextCaptureInput((payload) => {
+  const el = textTarget && isTextEntryTarget(textTarget) ? textTarget : null;
+  if (!el) {
+    setTextCapture(false);
+    return;
+  }
+  if (shortcutCaptureFields.has(el)) {
+    void handleShortcutCaptureKey(payload);
+    return;
+  }
+  const start = el.selectionStart ?? el.value.length;
+  const end = el.selectionEnd ?? el.value.length;
+  const special = payload.special;
+
+  if (special) {
+    if (special === 'Backspace') {
+      if (start === end && start > 0) {
+        el.setRangeText('', start - 1, start, 'end');
+        dispatchTextInput(el);
+      } else if (start !== end) {
+        el.setRangeText('', start, end, 'end');
+        dispatchTextInput(el);
+      }
+    } else if (special === 'Enter') {
+      if (el instanceof HTMLTextAreaElement && followupForm) {
+        followupForm.requestSubmit();
+      }
+    } else if (special === 'Escape') {
+      setTextCapture(false);
+    } else if (special === 'Left' && start === end && start > 0) {
+      el.setSelectionRange(start - 1, start - 1);
+    } else if (special === 'Right' && start === end && start < el.value.length) {
+      el.setSelectionRange(start + 1, start + 1);
+    }
+    return;
+  }
+
+  if (payload.chars) {
+    el.setRangeText(payload.chars, start, end, 'end');
+    dispatchTextInput(el);
+  }
+});
+
+document.addEventListener('focusin', (event) => {
+  if (isTextEntryTarget(event.target)) setTextCapture(true);
+});
+
+// Clicking a text field arms global key capture: the helper forwards typed keys
+// into the overlay, so typing works without the window ever taking OS focus.
+document.addEventListener('pointerdown', (event) => {
+  if (isTextEntryTarget(event.target)) {
+    try {
+      event.target.focus({ preventScroll: true });
+    } catch (_) {
+      // ignore focus errors on non-focusable targets
+    }
+    // Remember which field the user clicked; insertion always targets it.
+    textTarget = event.target;
+    try {
+      const len = event.target.value ? event.target.value.length : 0;
+      event.target.setSelectionRange(len, len);
+    } catch (_) {
+      // ignore selection errors on odd inputs
+    }
+    setTextCapture(true);
+  }
+}, true);
+
+// Belt-and-braces: some GPUs/drivers skip pointer events on opaque windows.
+document.addEventListener('mousedown', (event) => {
+  if (isTextEntryTarget(event.target)) {
+    textTarget = event.target;
+    setTextCapture(true);
+  }
+}, true);
+
+document.addEventListener('focusout', (event) => {
+  if (isTextEntryTarget(event.target) && !isTextEntryTarget(event.relatedTarget)) {
+    textTarget = null;
+    setTextCapture(false);
+  }
+});
+
 // ─── Initialize ──────────────────────────────────────────────────────
+loadAgentOptions();
 initSTT();

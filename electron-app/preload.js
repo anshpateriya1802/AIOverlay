@@ -5,7 +5,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onTranscription: (callback) => ipcRenderer.on('transcription', callback),
     onResponse: (callback) => ipcRenderer.on('response', callback),
     generateResponse: (text, history) => ipcRenderer.invoke('generate-response', text, history),
+    getAgentOptions: () => ipcRenderer.invoke('get-agent-options'),
+    setAgentSelection: (task, selection) => ipcRenderer.invoke('set-agent-selection', task, selection),
     getProviderQuotas: () => ipcRenderer.invoke('get-provider-quotas'),
+    getMicrophoneAccessStatus: () => ipcRenderer.invoke('get-microphone-access-status'),
     getOpenRouterManagementKeyStatus: () => ipcRenderer.invoke('get-openrouter-management-key-status'),
     saveOpenRouterManagementKey: (key) => ipcRenderer.invoke('save-openrouter-management-key', key),
     removeOpenRouterManagementKey: () => ipcRenderer.invoke('remove-openrouter-management-key'),
@@ -22,6 +25,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setMinimizeShortcut: (shortcut) => ipcRenderer.invoke('set-minimize-shortcut', shortcut),
     getPauseShortcut: () => ipcRenderer.invoke('get-pause-shortcut'),
     setPauseShortcut: (shortcut) => ipcRenderer.invoke('set-pause-shortcut', shortcut),
+    getScrollShortcuts: () => ipcRenderer.invoke('get-scroll-shortcuts'),
+    setScrollShortcut: (direction, shortcut) => ipcRenderer.invoke('set-scroll-shortcut', direction, shortcut),
+    getMoveShortcuts: () => ipcRenderer.invoke('get-move-shortcuts'),
+    setMoveShortcut: (direction, shortcut) => ipcRenderer.invoke('set-move-shortcut', direction, shortcut),
+    moveWindowBy: (dx, dy) => ipcRenderer.send('move-window-by', dx, dy),
+    getFollowupShortcut: () => ipcRenderer.invoke('get-followup-shortcut'),
+    setFollowupShortcut: (shortcut) => ipcRenderer.invoke('set-followup-shortcut', shortcut),
+    onFocusFollowup: (callback) => ipcRenderer.on('focus-followup', (_event, active) => callback(active)),
+    setTextCapture: (armed) => ipcRenderer.send('set-text-capture', armed),
+    onScrollStep: (callback) => ipcRenderer.on('scroll-step', (_event, direction) => callback(direction)),
+    onTextCaptureInput: (callback) => ipcRenderer.on('text-capture-input', (_event, payload) => callback(payload)),
+    onTextCaptureDisarmed: (callback) => ipcRenderer.on('text-capture-disarmed', (_event) => callback()),
     getTransparency: () => ipcRenderer.invoke('get-transparency'),
     setTransparency: (percent) => ipcRenderer.invoke('set-transparency', percent),
     previewTransparency: (percent) => ipcRenderer.send('preview-transparency', percent),
@@ -33,6 +48,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
     // Mouse-event forwarding for click-through on transparent areas
     setIgnoreMouseEvents: (ignore, opts) => ipcRenderer.send('set-ignore-mouse-events', ignore, opts),
+    setOverlayKeyboardFocus: (focusable) => ipcRenderer.send('set-overlay-keyboard-focus', focusable),
+    getCursorLockStatus: () => ipcRenderer.invoke('get-cursor-lock-status'),
+    requestCursorControl: () => ipcRenderer.invoke('request-cursor-control'),
+    setCursorLock: (locked, x, y) => ipcRenderer.invoke('set-cursor-lock', locked, x, y),
+    onCursorLockStatus: (callback) => ipcRenderer.on('cursor-lock-status', (_event, status) => callback(status)),
 
     // Manual window dragging (replaces -webkit-app-region:drag)
     getWindowPosition: () => ipcRenderer.invoke('get-window-position'),
@@ -41,4 +61,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // Listen for keyboard shortcut trigger from main process
     onTriggerCapture: (callback) => ipcRenderer.on('trigger-capture', callback),
     onToggleListening: (callback) => ipcRenderer.on('toggle-listening', callback),
+    onScrollCommand: (callback) => ipcRenderer.on('scroll-command', (_event, direction) => callback(direction)),
 });

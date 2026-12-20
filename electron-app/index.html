@@ -31,6 +31,11 @@
         .status-badge.audio{background:rgba(34,197,94,0.12);color:#4ade80;border:1px solid rgba(34,197,94,0.2)}
         .status-badge.vision{background:rgba(99,102,241,0.12);color:#818cf8;border:1px solid rgba(99,102,241,0.2)}
         .action-area{padding:10px 16px;display:flex;gap:8px;flex-shrink:0}
+        .capture-agent-row{display:flex;align-items:center;gap:8px;padding:0 16px 8px;flex-shrink:0}
+        .capture-agent-row label{width:88px;flex-shrink:0;color:#a1a1aa;font-size:10px}
+        .capture-agent-row select{flex:1;min-width:0;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:5px;padding:5px 7px;font-family:'Inter',sans-serif;font-size:10px;outline:none;-webkit-app-region:no-drag}
+        .capture-agent-row select option{background:#18181b;color:#fff}
+        #capture-agent-status{padding:0 16px 6px}
         #start-btn{-webkit-app-region:no-drag;flex:1;padding:10px 16px;border:none;border-radius:10px;font-family:'Inter',sans-serif;font-size:13px;font-weight:600;cursor:pointer;transition:all 0.25s ease;display:flex;align-items:center;justify-content:center;gap:8px;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;box-shadow:0 4px 12px rgba(99,102,241,0.3)}
         #start-btn:hover{transform:translateY(-1px);box-shadow:0 6px 20px rgba(99,102,241,0.45)}
         #start-btn:active{transform:translateY(0)}
@@ -38,7 +43,14 @@
         .shortcut-hint{font-size:9px;opacity:0.6;font-weight:400}
         #clear-btn{-webkit-app-region:no-drag;padding:10px 14px;border:1px solid rgba(255,255,255,0.08);border-radius:10px;background:rgba(255,255,255,0.04);color:#71717a;font-family:'Inter',sans-serif;font-size:12px;cursor:pointer;transition:all 0.2s ease}
         #clear-btn:hover{background:rgba(239,68,68,0.1);border-color:rgba(239,68,68,0.2);color:#f87171}
-        #messages-scroll{-webkit-app-region:no-drag;flex:1;min-height:100px;max-height:400px;overflow-y:auto;overflow-x:hidden;padding:12px 16px}
+        #messages-scroll{-webkit-app-region:no-drag;flex:1;min-height:100px;max-height:400px;overflow-y:auto;overflow-x:auto;padding:12px 16px}
+        #followup-form{-webkit-app-region:no-drag;display:flex;align-items:flex-end;gap:7px;padding:8px 12px;border-top:1px solid rgba(255,255,255,0.05);flex-shrink:0}
+        #followup-input{flex:1;min-width:0;min-height:34px;max-height:72px;resize:vertical;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);border-radius:8px;color:#f4f4f5;padding:8px;font:11px 'Inter',sans-serif;outline:none;-webkit-app-region:no-drag}
+        #followup-input:focus{border-color:rgba(129,140,248,0.65)}
+        #followup-input.input-blurred,
+        #followup-input.input-blurred:focus{border-color:rgba(255,255,255,0.1);outline:none !important;box-shadow:none !important}
+        #followup-send{border:0;border-radius:8px;padding:8px 11px;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font:600 10px 'Inter',sans-serif;cursor:pointer;-webkit-app-region:no-drag}
+        #followup-send:disabled{opacity:0.45;cursor:default}
         .message{margin:0 0 12px;line-height:1.55;font-size:12.5px;padding:10px 12px;border-radius:10px;animation:msg-in 0.3s ease}
         @keyframes msg-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
         .message.assistant{background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.12);color:#c7c7ff}
@@ -74,6 +86,7 @@
         .settings-panel.active{display:flex;flex-direction:column;gap:8px}
         .setting-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
         .setting-row label{color:#a1a1aa;width:40px}
+        .setting-row.agent-setting-row label{width:88px;flex-shrink:0}
         .setting-row .range-value{width:34px;text-align:right;color:#a1a1aa;font-size:10px}
         .setting-row select{flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:4px;padding:4px;font-family:'Inter',sans-serif;font-size:11px;outline:none;cursor:pointer;-webkit-app-region:no-drag}
         .setting-row select option{background:#18181b;color:#fff}
@@ -105,9 +118,14 @@
         .quota-legend i{width:7px;height:7px;border-radius:50%;display:inline-block}
         .audio-input-help{font-size:9px;color:#71717a;line-height:1.4}
         .audio-input-error{font-size:9px;color:#f87171;line-height:1.4;overflow-wrap:anywhere}
+        #cursor-lock-status{font-size:9px;color:#71717a;line-height:1.4;overflow-wrap:anywhere}
+        #cursor-lock-status.error{color:#f87171}
+        .agent-status{font-size:9px;color:#71717a;line-height:1.4;overflow-wrap:anywhere}
+        .agent-status.error{color:#f87171}
+        .audio-level-value{min-width:48px;color:#a1a1aa;font-size:9px;text-align:right}
     </style>
 </head>
-<body>
+<body tabindex="-1">
     <div id="chat-container">
         <div class="header">
             <div class="header-left">
@@ -134,6 +152,57 @@
                 <input type="text" id="pause-shortcut" readonly title="Click, then press a shortcut">
             </div>
             <div class="shortcut-error" id="pause-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="followup-shortcut">Ask:</label>
+                <input type="text" id="followup-shortcut" readonly title="Click, then press a shortcut (focuses the follow-up question box)">
+            </div>
+            <div class="shortcut-error" id="followup-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="scroll-up-shortcut">Scroll ↑:</label>
+                <input type="text" id="scroll-up-shortcut" readonly title="Click, then press a shortcut">
+            </div>
+            <div class="shortcut-error" id="scroll-up-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="scroll-down-shortcut">Scroll ↓:</label>
+                <input type="text" id="scroll-down-shortcut" readonly title="Click, then press a shortcut">
+            </div>
+            <div class="shortcut-error" id="scroll-down-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="scroll-left-shortcut">Code ←:</label>
+                <input type="text" id="scroll-left-shortcut" readonly title="Click, then press a shortcut">
+            </div>
+            <div class="shortcut-error" id="scroll-left-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="scroll-right-shortcut">Code →:</label>
+                <input type="text" id="scroll-right-shortcut" readonly title="Click, then press a shortcut">
+            </div>
+            <div class="shortcut-error" id="scroll-right-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="move-up-shortcut">Move ↑:</label>
+                <input type="text" id="move-up-shortcut" readonly title="Click, then press a shortcut (hold for smooth movement)">
+            </div>
+            <div class="shortcut-error" id="move-up-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="move-down-shortcut">Move ↓:</label>
+                <input type="text" id="move-down-shortcut" readonly title="Click, then press a shortcut (hold for smooth movement)">
+            </div>
+            <div class="shortcut-error" id="move-down-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="move-left-shortcut">Move ←:</label>
+                <input type="text" id="move-left-shortcut" readonly title="Click, then press a shortcut (hold for smooth movement)">
+            </div>
+            <div class="shortcut-error" id="move-left-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="move-right-shortcut">Move →:</label>
+                <input type="text" id="move-right-shortcut" readonly title="Click, then press a shortcut (hold for smooth movement)">
+            </div>
+            <div class="shortcut-error" id="move-right-shortcut-error"></div>
+            <div class="setting-row agent-setting-row">
+                <label for="listening-agent">Listening AI:</label>
+                <select id="listening-agent"><option value="">Loading models…</option></select>
+            </div>
+            <div id="listening-agent-status" class="agent-status" role="status"></div>
+            <div class="audio-input-help">Choose the primary model for listening here. The screenshot model is selectable below Capture &amp; Solve. Other configured providers remain fallbacks.</div>
             <div class="setting-row resume-row">
                 <label>Resume:</label>
                 <div class="resume-actions">
@@ -163,8 +232,10 @@
                 <label for="audio-input">In:</label>
                 <select id="audio-input"><option value="">Choose audio input</option></select>
             </div>
-            <div class="audio-input-help">For Meet without mic capture: install BlackHole 2ch, route speaker output to a Multi-Output Device, select BlackHole here, then press Resume.</div>
+            <div class="audio-input-help">For Meet without mic capture: route Meet/macOS speaker output through a Multi-Output Device containing BlackHole, select BlackHole here, then press Resume. “Out” only controls SilentGuide playback.</div>
             <div id="audio-input-error" class="audio-input-error" role="status"></div>
+            <div id="cursor-lock-status" role="status" aria-live="polite">Starting local cursor control…</div>
+            <button type="button" class="resume-button" id="cursor-permission-btn">Request / Retry cursor permission</button>
             <div class="setting-row">
                 <label for="audio-output">Out:</label>
                 <select id="audio-output"><option value="default">Default</option></select>
@@ -185,6 +256,7 @@
                 <div style="flex:1; height:6px; background:rgba(255,255,255,0.1); border-radius:3px; overflow:hidden; margin-top:2px;">
                     <div id="audio-level-bar" style="width:0%; height:100%; background:#22c55e; transition:width 0.1s;"></div>
                 </div>
+                <span id="audio-level-value" class="audio-level-value">-- dBFS</span>
             </div>
         </div>
         <div class="status-bar">
@@ -203,6 +275,16 @@
             </button>
             <button type="button" id="clear-btn" title="Clear session">🗑</button>
         </div>
+        <div class="capture-agent-row">
+            <label for="capture-agent">Capture model</label>
+            <select id="capture-agent"><option value="">Loading models…</option></select>
+        </div>
+        <div id="capture-agent-status" class="agent-status" role="status"></div>
+        <div class="capture-agent-row">
+            <label for="text-agent">Answer model</label>
+            <select id="text-agent"><option value="">Loading models…</option></select>
+        </div>
+        <div id="text-agent-status" class="agent-status" role="status"></div>
         <div class="loading-indicator" id="loading-indicator">
             <div class="shimmer-container">
                 <div class="shimmer-label"><div class="spinner"></div><span id="loading-text">Analyzing screenshot…</span></div>
@@ -216,6 +298,10 @@
                 <p class="message system-msg">Press <b style="display:inline;text-transform:none;font-size:inherit;margin:0;">Capture & Solve</b> to read questions from your screen</p>
             </div>
         </div>
+        <form id="followup-form">
+            <textarea id="followup-input" rows="1" maxlength="4000" placeholder="Ask a follow-up question…" aria-label="Ask a follow-up question"></textarea>
+            <button type="submit" id="followup-send" disabled>Send</button>
+        </form>
         <div class="footer">
             <span class="footer-text"><kbd>⌘⇧S</kbd> Capture · <kbd>⌘⇧H</kbd> Hide</span>
         </div>

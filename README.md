@@ -120,13 +120,22 @@ GEMINI_VISION_MODEL=gemini-3.8-flash
 OPENAI_MODEL=gpt-4o-mini
 OPENAI_BASE_URL=https://api.openai.com/v1
 
+QWEN_API_KEY=your_model_studio_api_key_here
+QWEN_BASE_URL=https://YOUR_WORKSPACE_ID.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+QWEN_VISION_MODEL=qwen4-max
+
+# Cloudflare Workers AI hosted vision model (free daily allocation is limited)
+CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id
+CLOUDFLARE_API_TOKEN=your_cloudflare_api_token
+CLOUDFLARE_VISION_MODEL=@cf/meta/llama-3.2-11b-vision-instruct
+
 OPENROUTER_API_KEY=your_openrouter_api_key_here
 # Optional, separate OpenRouter Management key for account-wide credits:
 # OPENROUTER_MANAGEMENT_KEY=your_openrouter_management_key_here
-OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free,meta/muse-ember-1.1:free
-OPENROUTER_VISION_MODEL=meta/muse-ember-1.1:free
+# OPENROUTER_MODEL=provider/model
+# OPENROUTER_VISION_MODEL=provider/model
 
-LLM_PROVIDER=openrouter,gemini
+LLM_PROVIDER=openrouter,cloudflare,qwen,gemini
 ```
 
 Provider settings:
@@ -141,20 +150,28 @@ Provider settings:
 - `OPENAI_API_KEY` enables OpenAI or an OpenAI-compatible API. Create a key at [OpenAI API keys](https://platform.openai.com/api-keys).
 - `OPENAI_MODEL` sets the OpenAI text model.
 - `OPENAI_BASE_URL` optionally overrides the OpenAI-compatible API URL.
+- `QWEN_API_KEY` enables Alibaba Cloud Model Studio's Qwen screenshot provider.
+- `QWEN_BASE_URL` is the OpenAI-compatible endpoint for your Model Studio workspace. For Singapore, replace `YOUR_WORKSPACE_ID` with the workspace ID shown in the console.
+- `QWEN_VISION_MODEL` selects the screenshot model (default `qwen4-max`).
+- Model Studio's eligible new users currently receive a 1-million-token `qwen4-max` free quota in Singapore, valid for 90 days. Enable **Free Quota Only** in the Singapore console to prevent pay-as-you-go charges after the quota is exhausted. Check the console for your current balance.
+- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` enable hosted screenshot analysis through [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/llama-3.2-11b-vision-instruct/). Create an API token with Workers AI access in the Cloudflare dashboard; find your account ID in the dashboard URL or account details.
+- `CLOUDFLARE_VISION_MODEL` selects the screenshot model (default `@cf/meta/llama-3.2-11b-vision-instruct`). The model is hosted by Cloudflare and is not Chinese-origin. Cloudflare requires accepting Meta's model license before first use; the model docs provide the one-time `prompt: "agree"` request.
+- Workers AI Free includes 10,000 Neurons per day. At the published Llama vision rates, that is about 2,267 input tokens or 162 output tokens per day, shared between input and output; a full screenshot answer may exceed it quickly. Keep the Cloudflare account on Workers Free to avoid paid overages. SilentGuide cannot read the remaining Neurons; quota status is shown as unavailable. When Cloudflare errors, SilentGuide stops provider fallback rather than silently switching to a potentially paid provider.
 - `OPENROUTER_API_KEY` enables OpenRouter. Create a key at [OpenRouter Keys](https://openrouter.ai/settings/keys).
 - `OPENROUTER_MANAGEMENT_KEY` is optional and separate from the inference API key. To create one, sign in to [OpenRouter](https://openrouter.ai/settings/keys), open **Settings > Keys**, and create a **Management key** (not a regular inference key). Enter it in SilentGuide Settings (stored with Electron's secure storage) or set it in `.env`. It enables account-wide credits; without it, the meter can show a per-key spending limit when one is set.
-- `OPENROUTER_MODEL` sets the ordered text-model fallback list: NVIDIA Nemotron 3 Ultra (free) first, then Meta Muse Ember 1.1 (free).
-- `OPENROUTER_VISION_MODEL` sets the OpenRouter screenshot model. Screenshots use Muse Ember because Nemotron 3 Ultra is text-only; if Muse is unavailable, the app tries the next configured provider.
-- `LLM_PROVIDER` accepts a comma-separated provider order using `openrouter`, `opencode`, `gemini`, and `openai`. Providers without configured keys are skipped.
+- `OPENROUTER_MODEL` optionally adds text-model fallbacks after NVIDIA Nemotron 3 Ultra (free) and Nemotron 3.5 Super VL (free variant).
+- `OPENROUTER_VISION_MODEL` adds custom image-model fallbacks after OpenRouter's free vision router and built-in free vision models.
+- `LLM_PROVIDER` accepts a comma-separated fallback order using `openrouter`, `cloudflare`, `opencode`, `qwen`, `gemini`, and `openai`. OpenRouter is always attempted first when its key is configured; other configured providers follow the preferred order and then the defaults. Cloudflare and Qwen are available for screenshot analysis when their required credentials are configured.
 
 If `LLM_PROVIDER` is omitted, configured providers are tried in this order:
 
 1. OpenRouter
-2. OpenCode
-3. Gemini
-4. OpenAI
+2. Cloudflare Workers AI (vision, if configured)
+3. Alibaba Qwen (vision, if configured)
+4. Gemini
+5. OpenAI
 
-For text, OpenRouter tries Nemotron 3 Ultra first and Muse Ember if Nemotron is unavailable or rate-limited. For screenshots, it uses Muse Ember because Nemotron is text-only. If OpenRouter fails, the app continues through the remaining configured providers in `LLM_PROVIDER`; those providers need valid API keys. The example uses Gemini after OpenRouter; set current text and vision model IDs for your Gemini API access. Screenshot errors report each attempted provider so a later fallback error does not hide the original OpenRouter failure. Microphone audio is transcribed locally and sent as text.
+For text, OpenRouter tries Nemotron 3 Ultra first, then Nemotron 3.5 Super VL (free variant), with reasoning disabled; each gets up to 10 seconds within a 20-second OpenRouter budget. For screenshots, it starts with OpenRouter's `openrouter/free` router, then the explicit free Gemma and Nemotron models. If those fail and Cloudflare is configured, it tries Cloudflare Workers AI's hosted Llama vision model; a Cloudflare error stops provider fallback to avoid silently using a potentially paid provider. The Workers Free allocation is small for full screenshot answers. Alibaba Qwen `qwen4-max` follows only when Cloudflare is not configured, followed by Gemini and OpenAI. Select a model in the capture selector to prioritize it. OpenCode is available when explicitly included in `LLM_PROVIDER`. Gemini screenshot requests retry transient 429/503 errors once and time out after 30 seconds before moving to another configured model or provider. Set current text and vision model IDs for your Gemini API access. Text errors include each attempted provider so a later fallback error does not hide the original failure. Providers with invalid credentials or exhausted credits cannot serve as fallbacks. Microphone audio is transcribed locally and sent as text.
 
 OpenCode Console requests use its OpenAI-compatible Chat Completions endpoint and include a stable session ID. Console usage is subject to the selected plan and model availability; free-tier chat models may require using OpenCode directly rather than another client. See the [OpenCode Console model docs](https://opencode.ai/docs/console/models/) and [API setup docs](https://opencode.ai/docs/console/harnesses/).
 
@@ -202,7 +219,7 @@ If screen capture fails, revisit **System Settings > Privacy & Security > Screen
 
 ## Audio setup
 
-The app loads the `Xenova/whisper-tiny.en` model for local speech recognition. It tries WebGPU first and falls back to WASM if WebGPU is unavailable.
+The app loads `Xenova/whisper-base.en` for local speech recognition, trying WebGPU before WASM. The smaller `whisper-tiny.en` model is only used if the Base model cannot load on either backend. The Base model is larger, so the first download takes longer.
 
 ### Microphone input (all platforms)
 
@@ -216,14 +233,14 @@ The app loads the `Xenova/whisper-tiny.en` model for local speech recognition. I
 1. Install [BlackHole 2ch](https://existential.audio/blackhole/).
 2. Open **Audio MIDI Setup**.
 3. Create a **Multi-Output Device**.
-4. Select both BlackHole and your normal speakers or headphones.
-5. Set the Multi-Output Device as your macOS output or Google Meet speaker output.
+4. Select both BlackHole and your normal speakers or headphones. Enable **Drift Correction** for BlackHole when your speakers/headphones are the primary device.
+5. Set the Multi-Output Device as your macOS output or Google Meet speaker output (**Google Meet > Settings > Audio > Speakers**).
 6. In SilentGuide settings, select **BlackHole 2ch** as the input.
 7. Press **Resume**. The app captures the selected BlackHole loopback input rather than opening the physical microphone as its input, and it does not play the loopback back through the app. The **Level** meter should move when remote audio plays.
 
 This routes system output into the local Whisper pipeline; it captures desktop audio, not only Google Meet. Keep Google Meet's microphone set to your normal microphone so other participants can hear you. Obtain any consent required for meeting transcription.
 
-If the level meter stays flat, confirm BlackHole is checked as an active device inside **Audio MIDI Setup > Multi-Output Device**, that macOS or Meet is outputting to that Multi-Output Device, and that **BlackHole 2ch** is selected as SilentGuide's input. SilentGuide does not fall back to the physical microphone if BlackHole fails.
+If the level meter stays flat, open SilentGuide Settings and read the capture diagnostic under **In**: it reports the selected input, opened track, track state, channel count, sample rate, peak level, and macOS microphone permission. Confirm BlackHole is active in **Audio MIDI Setup > Multi-Output Device**, macOS or Meet outputs to that device, and **BlackHole 2ch** is selected as SilentGuide's input. If SilentGuide labels the default input as your built-in microphone, that is not BlackHole. The **Out** selector in SilentGuide only controls its own playback; it does not route macOS or Meet audio. SilentGuide does not fall back to the physical microphone if BlackHole fails.
 
 ### Windows system/meeting audio
 
@@ -251,14 +268,22 @@ If no monitor source is listed, configure a PipeWire/PulseAudio loopback source 
 ### Buttons
 
 - **Capture & Solve** - Hides the overlay briefly, captures the screen, and asks the configured vision provider to solve visible questions.
+- **Capture model** - Dropdown directly beneath **Capture & Solve** selects the primary screenshot-analysis provider/model. Other configured providers remain fallbacks.
+- **Follow-up chat** - Ask a question beneath the conversation; responses use the current conversation and work while listening is paused.
 - **Trash** - Clears the visible session messages and conversation history.
 - **Gear** - Opens shortcuts, resume context, audio input/output, volume, and transparency settings.
+- **macOS focus** - Clicking overlay controls does not activate SilentGuide; focusing a text-entry field temporarily enables keyboard input.
+- **Stationary shared cursor (macOS)** - While the pointer is over SilentGuide, the app keeps the single system cursor stationary; it does not draw a second cursor. Mouse input is still forwarded to the overlay. Leaving the panel releases the cursor; press **Escape** as an emergency release. This requires the Swift runtime and macOS Accessibility permission for the cursor helper; if permission or helper startup fails, the app reports the reason in Settings and keeps ordinary pointer behavior.
+- **AI model selection** - Settings lets you choose the primary provider/model for live listening answers. Screenshot capture has its own dropdown beneath **Capture & Solve**. **Automatic** preserves the configured default order; other configured providers remain available as fallbacks.
+- **DSA answers** - For data-structures-and-algorithms problems, answers explain the brute-force approach first and then the optimal approach, including complexity and complete optimal code.
 - **AI quota** - Lists each configured model. OpenRouter reports shared dollar credits or a shared per-key spending limit, not per-model token balances; other providers may not expose exact remaining quota. No local token estimate is shown.
 - **Transparency** - Settings slider adjusts only the panel background from opaque at 0% to transparent at 100%; text and controls remain fully opaque. The value is saved for future launches.
 - Press `Cmd+Shift+0` / `Ctrl+Shift+0` to reset the panel background to opaque and show the overlay.
 - **Minus** - Minimizes the SilentGuide panel until it is shown again.
 - **×** - Quits SilentGuide and stops the application.
 - **Ⅱ Pause** - Stops the selected audio input and transcription queue. **▶ Resume** starts listening to the selected input.
+
+For cursor control during development, install the Swift runtime (included with Xcode Command Line Tools). In Settings, press **Request / Retry cursor permission** and allow SilentGuide in **System Settings > Privacy & Security > Accessibility**. If your macOS version also requests **Input Monitoring**, enable that too, then return to SilentGuide and press **Request / Retry cursor permission** again. The helper status appears in Settings.
 
 ### Resume context
 
@@ -288,6 +313,10 @@ Both custom shortcuts are stored in the Electron user-data directory and remain 
 | `Cmd+Shift+H` / `Ctrl+Shift+H` | Hide or show the overlay (default; customizable) |
 | `Cmd+Shift+P` / `Ctrl+Shift+P` | Pause or resume listening (default; customizable) |
 | `Cmd+Shift+0` / `Ctrl+Shift+0` | Reset transparency to opaque and show the overlay |
+| `Cmd+Shift+Opt+↑` / `Ctrl+Shift+Alt+↑` | Scroll conversation up (keyboard only) |
+| `Cmd+Shift+Opt+↓` / `Ctrl+Shift+Alt+↓` | Scroll conversation down (keyboard only) |
+| `Cmd+Shift+Opt+←` / `Ctrl+Shift+Alt+←` | Scroll code blocks left (keyboard only) |
+| `Cmd+Shift+Opt+→` / `Ctrl+Shift+Alt+→` | Scroll code blocks right (keyboard only) |
 
 ## Testing and validation
 
@@ -359,6 +388,12 @@ The current Rust source opens the OS default input, accumulates samples, and rep
 - Wait for the Whisper model download on the first run.
 - Use a network connection for the initial model download.
 - If WebGPU fails, the app should fall back to WASM.
+
+### Speech is transcribed incorrectly
+
+- Confirm the selected input contains clear speech rather than music or a mix of unrelated system sounds.
+- Keep the input level healthy; SilentGuide no longer aggressively amplifies quiet audio because that can turn background noise into false words.
+- Utterances are grouped across brief pauses to give Whisper more context. The first run with the more accurate Base model may take longer while it downloads.
 
 ### Google Meet audio is not transcribed
 
