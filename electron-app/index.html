@@ -7,9 +7,9 @@
     <style>
         *,*::before,*::after{box-sizing:border-box;margin:0;padding:0;cursor:default !important}
         html,body{height:100%;margin:0;padding:0;overflow:hidden}
-        :root{--panel-bg-opacity:0.7}
+        :root{--panel-bg-opacity:0.7;--app-font-scale:1}
         body{background-color:rgba(0,0,0,0);color:#e4e4e7;font-family:'Inter',-apple-system,sans-serif}
-        #chat-container{background:linear-gradient(145deg,rgba(15,15,20,var(--panel-bg-opacity)),rgba(22,22,30,var(--panel-bg-opacity)));border:1px solid rgba(255,255,255,0.08);border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,0.3);display:flex;flex-direction:column;width:100%;max-height:600px;min-height:0;overflow:hidden;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+        #chat-container{background:linear-gradient(145deg,rgba(15,15,20,var(--panel-bg-opacity)),rgba(22,22,30,var(--panel-bg-opacity)));border:1px solid rgba(255,255,255,0.08);border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,0.3);display:flex;flex-direction:column;width:100%;height:100%;min-height:0;overflow:hidden;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
         .header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 10px;user-select:none;border-bottom:1px solid rgba(255,255,255,0.05);flex-shrink:0}
         .header-left{display:flex;align-items:center;gap:10px}
         .logo-icon{width:28px;height:28px;background:linear-gradient(135deg,#6366f1,#a855f7);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;color:#fff;box-shadow:0 2px 8px rgba(99,102,241,0.35)}
@@ -43,7 +43,7 @@
         .shortcut-hint{font-size:9px;opacity:0.6;font-weight:400}
         #clear-btn{-webkit-app-region:no-drag;padding:10px 14px;border:1px solid rgba(255,255,255,0.08);border-radius:10px;background:rgba(255,255,255,0.04);color:#71717a;font-family:'Inter',sans-serif;font-size:12px;cursor:pointer;transition:all 0.2s ease}
         #clear-btn:hover{background:rgba(239,68,68,0.1);border-color:rgba(239,68,68,0.2);color:#f87171}
-        #messages-scroll{-webkit-app-region:no-drag;flex:1;min-height:100px;max-height:400px;overflow-y:auto;overflow-x:auto;padding:12px 16px}
+        #messages-scroll{-webkit-app-region:no-drag;flex:1;min-height:100px;overflow-y:auto;overflow-x:auto;padding:12px 16px}
         #followup-form{-webkit-app-region:no-drag;display:flex;align-items:flex-end;gap:7px;padding:8px 12px;border-top:1px solid rgba(255,255,255,0.05);flex-shrink:0}
         #followup-input{flex:1;min-width:0;min-height:34px;max-height:72px;resize:vertical;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);border-radius:8px;color:#f4f4f5;padding:8px;font:11px 'Inter',sans-serif;outline:none;-webkit-app-region:no-drag}
         #followup-input:focus{border-color:rgba(129,140,248,0.65)}
@@ -51,7 +51,7 @@
         #followup-input.input-blurred:focus{border-color:rgba(255,255,255,0.1);outline:none !important;box-shadow:none !important}
         #followup-send{border:0;border-radius:8px;padding:8px 11px;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font:600 10px 'Inter',sans-serif;cursor:pointer;-webkit-app-region:no-drag}
         #followup-send:disabled{opacity:0.45;cursor:default}
-        .message{margin:0 0 12px;line-height:1.55;font-size:12.5px;padding:10px 12px;border-radius:10px;animation:msg-in 0.3s ease}
+        .message{margin:0 0 12px;line-height:1.55;font-size:calc(12.5px * var(--app-font-scale));padding:10px 12px;border-radius:10px;animation:msg-in 0.3s ease}
         @keyframes msg-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
         .message.assistant{background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.12);color:#c7c7ff}
         .message.user{background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.06);color:#a1a1aa}
@@ -72,9 +72,9 @@
         .footer-text{font-size:9px;color:#3f3f46;letter-spacing:0.3px}
         .footer-text kbd{background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.08);border-radius:3px;padding:1px 4px;font-family:'Inter',monospace;font-size:8px;color:#52525b}
         ::-webkit-scrollbar{width:4px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.1);border-radius:4px}
-        .message code{background:rgba(0,0,0,0.3);padding:1px 5px;border-radius:4px;font-family:'SF Mono','Consolas',monospace;font-size:11px;color:#a5b4fc}
+        .message code{background:rgba(0,0,0,0.3);padding:1px 5px;border-radius:4px;font-family:'SF Mono','Consolas',monospace;font-size:calc(11px * var(--app-font-scale));color:#a5b4fc}
         .message pre{background:rgba(0,0,0,0.35);padding:10px;border-radius:8px;overflow-x:auto;margin:6px 0;border:1px solid rgba(255,255,255,0.05)}
-        .message pre code{background:none;padding:0;font-size:11px;color:#d4d4d8}
+        .message pre code{background:none;padding:0;font-size:calc(11px * var(--app-font-scale));color:#d4d4d8}
         .header-right{display:flex;align-items:center;gap:4px}
         #settings-btn{-webkit-app-region:no-drag;background:transparent;border:none;color:#a1a1aa;font-size:14px;cursor:pointer;padding:4px;border-radius:6px;transition:background 0.2s}
         #settings-btn:hover{background:rgba(255,255,255,0.1);color:#fff}
@@ -245,12 +245,36 @@
                 <input type="range" id="audio-volume" min="0" max="1" step="0.05" value="0.8">
             </div>
             <div class="setting-row">
+                <label for="system-volume-slider">Mac vol:</label>
+                <input type="range" id="system-volume-slider" min="0" max="100" step="1" value="100" title="Controls macOS system output volume">
+                <span id="system-volume-value" class="range-value">100%</span>
+            </div>
+            <div class="audio-input-help">"Vol" controls SilentGuide's own playback. "Mac vol" controls your computer's system volume — useful when a Multi-Output Device (BlackHole) makes the normal volume keys ineffective.</div>
+            <div id="system-volume-error" class="audio-input-error" role="status"></div>
+            <div class="setting-row">
                 <label for="transparency-slider">Transp:</label>
                 <input type="range" id="transparency-slider" min="0" max="100" step="1" value="30" title="Adjust panel background opacity; text remains fully visible">
                 <span id="transparency-value" class="range-value">30%</span>
             </div>
             <div class="audio-input-help">Adjusts the panel background only; text stays opaque. Press ⌘/Ctrl+Shift+0 to reset the background.</div>
             <div id="transparency-error" class="audio-input-error" role="status"></div>
+            <div class="setting-row">
+                <label for="font-size-slider">Font size:</label>
+                <input type="range" id="font-size-slider" min="70" max="150" step="5" value="100" title="Adjust overlay text size">
+                <span id="font-size-value" class="range-value">100%</span>
+            </div>
+            <div class="audio-input-help">Changes the size of conversation and code text. You can also use the shortcuts below.</div>
+            <div id="font-size-error" class="audio-input-error" role="status"></div>
+            <div class="setting-row">
+                <label for="font-size-inc-shortcut">Font +:</label>
+                <input type="text" id="font-size-inc-shortcut" readonly title="Click, then press a shortcut">
+            </div>
+            <div class="shortcut-error" id="font-size-inc-shortcut-error"></div>
+            <div class="setting-row">
+                <label for="font-size-dec-shortcut">Font −:</label>
+                <input type="text" id="font-size-dec-shortcut" readonly title="Click, then press a shortcut">
+            </div>
+            <div class="shortcut-error" id="font-size-dec-shortcut-error"></div>
             <div class="setting-row">
                 <label>Level:</label>
                 <div style="flex:1; height:6px; background:rgba(255,255,255,0.1); border-radius:3px; overflow:hidden; margin-top:2px;">

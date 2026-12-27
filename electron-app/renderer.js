@@ -34,6 +34,9 @@ const settingsPanel = document.getElementById('settings-panel');
 const audioInputSelect = document.getElementById('audio-input');
 const audioOutputSelect = document.getElementById('audio-output');
 const audioVolumeSlider = document.getElementById('audio-volume');
+const systemVolumeSlider = document.getElementById('system-volume-slider');
+const systemVolumeValue = document.getElementById('system-volume-value');
+const systemVolumeError = document.getElementById('system-volume-error');
 const transparencySlider = document.getElementById('transparency-slider');
 const transparencyValue = document.getElementById('transparency-value');
 const transparencyError = document.getElementById('transparency-error');
@@ -93,20 +96,14 @@ async function loadAgentOptions() {
         : JSON.stringify({ provider: 'auto', model: 'auto' });
     };
 
-    populate(listeningAgentSelect, config.text, config.selectedTextAgent);
+    populate(listeningAgentSelect, config.text, config.selectedListeningAgent);
     populate(textAgentSelect, config.text, config.selectedTextAgent);
     populate(captureAgentSelect, config.vision, config.selectedVisionAgent);
-    const syncTextSelects = (source) => {
-      textAgentSelect.value = source.value;
-      listeningAgentSelect.value = source.value;
-    };
     listeningAgentSelect.addEventListener('change', () => {
-      saveAgentSelection('text', listeningAgentSelect, listeningAgentStatus);
-      syncTextSelects(listeningAgentSelect);
+      saveAgentSelection('listening', listeningAgentSelect, listeningAgentStatus);
     });
     textAgentSelect.addEventListener('change', () => {
       saveAgentSelection('text', textAgentSelect, textAgentStatus);
-      syncTextSelects(textAgentSelect);
     });
     captureAgentSelect.addEventListener('change', () => {
       saveAgentSelection('vision', captureAgentSelect, captureAgentStatus);
@@ -219,7 +216,13 @@ function addMessage(text, type) {
     p.className = 'message system-msg';
   }
   messagesContainer.appendChild(p);
-  messagesContainer.parentElement.scrollTop = messagesContainer.parentElement.scrollHeight;
+  // After adding a message, show its START (not the bottom) so answers are read
+  // from the beginning. The user scrolls down naturally as they read.
+  try {
+    p.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  } catch (_) {
+    messagesContainer.parentElement.scrollTop = Math.max(0, p.offsetTop - 12);
+  }
   while (messagesContainer.children.length > 40) {
     messagesContainer.removeChild(messagesContainer.firstChild);
   }
@@ -338,7 +341,7 @@ async function transcribeAndRespond(merged) {
       return;
     }
     addMessage(text, 'user');
-    void generateTextResponse(text);
+    void generateTextResponse(text, 'listening');
   } catch (e) {
     console.error('[STT] Error:', e);
     if (!listeningPaused) {
@@ -710,7 +713,7 @@ function updateResponseStatus() {
   );
 }
 
-async function generateTextResponse(text) {
+async function generateTextResponse(text, mode = 'text') {
   const history = conversationHistory.slice(-10);
   const userMessage = { role: 'user', content: text };
   conversationHistory.push(userMessage);
@@ -719,7 +722,7 @@ async function generateTextResponse(text) {
   updateResponseStatus();
 
   try {
-    const response = await window.electronAPI.generateResponse(text, history);
+    const response = await window.electronAPI.generateResponse(text, history, mode);
     addMessage(response, 'assistant');
     const userMessageIndex = conversationHistory.indexOf(userMessage);
     if (userMessageIndex !== -1) {
@@ -1452,6 +1455,36 @@ audioVolumeSlider.addEventListener('input', () => {
   }
 });
 
+// ─── System volume (macOS; helps when BlackHole Multi-Output Device makes
+// ─── the normal volume keys ineffective) ───────────────────────────────
+async function loadSystemVolume() {
+  if (!systemVolumeSlider) return;
+  try {
+    const v = await window.electronAPI.getSystemVolume();
+    if (v === null) {
+      if (systemVolumeError) systemVolumeError.textContent = 'System volume is only available on macOS.';
+      systemVolumeSlider.disabled = true;
+      return;
+    }
+    systemVolumeSlider.value = String(v);
+    if (systemVolumeValue) systemVolumeValue.textContent = `${v}%`;
+  } catch (error) {
+    console.error('[Settings] Could not load system volume:', error);
+    if (systemVolumeError) systemVolumeError.textContent = `Could not load system volume: ${error.message}`;
+  }
+}
+
+if (systemVolumeSlider) {
+  systemVolumeSlider.addEventListener('input', () => {
+    const v = Number(systemVolumeSlider.value);
+    if (systemVolumeValue) systemVolumeValue.textContent = `${v}%`;
+    window.electronAPI.setSystemVolume(v).catch((error) => {
+      console.error('[Settings] Could not set system volume:', error);
+    });
+  });
+  loadSystemVolume();
+}
+
 function updateTransparencyDisplay(percent) {
   transparencySlider.value = String(percent);
   transparencyValue.textContent = `${percent}%`;
@@ -1487,6 +1520,86 @@ transparencySlider.addEventListener('change', async () => {
 });
 
 loadTransparency();
+
+// ─── Font size (slider + shortcuts) ───────────────────────────────────
+const fontSizeSlider = document.getElementById('font-size-slider');
+const fontSizeValue = document.getElementById('font-size-value');
+const fontSizeError = document.getElementById('font-size-error');
+
+function applyFontSizeToPage(percent) {
+  document.documentElement.style.setProperty('--app-font-scale', String(percent / 100));
+}
+
+function updateFontSizeDisplay(percent) {
+  if (fontSizeSlider) fontSizeSlider.value = String(percent);
+  if (fontSizeValue) fontSizeValue.textContent = `${percent}%`;
+  applyFontSizeToPage(percent);
+}
+
+async function loadFontSize() {
+  try {
+    updateFontSizeDisplay(await window.electronAPI.getFontSize());
+  } catch (error) {
+    console.error('[Settings] Could not load font size:', error);
+    if (fontSizeError) fontSizeError.textContent = `Could not load font size: ${error.message}`;
+  }
+}
+
+window.electronAPI.onFontSizeChange(updateFontSizeDisplay);
+
+if (fontSizeSlider) {
+  fontSizeSlider.addEventListener('input', () => {
+    const percent = Number(fontSizeSlider.value);
+    updateFontSizeDisplay(percent);
+    if (fontSizeError) fontSizeError.textContent = '';
+    window.electronAPI.previewFontSize(percent);
+  });
+  fontSizeSlider.addEventListener('change', async () => {
+    try {
+      updateFontSizeDisplay(await window.electronAPI.setFontSize(Number(fontSizeSlider.value)));
+      if (fontSizeError) fontSizeError.textContent = '';
+    } catch (error) {
+      console.error('[Settings] Could not save font size:', error);
+      if (fontSizeError) fontSizeError.textContent = `Could not save font size: ${error.message}`;
+    }
+  });
+}
+
+window.electronAPI.onFontSizeStep((delta) => {
+  window.electronAPI.getFontSize().then((current) => {
+    const next = Math.min(150, Math.max(70, current + delta));
+    updateFontSizeDisplay(next);
+    window.electronAPI.setFontSize(next).catch((error) => {
+      console.error('[Settings] Could not save font size step:', error);
+    });
+  }).catch((error) => {
+    console.error('[Settings] Could not read font size step:', error);
+  });
+});
+
+const fontSizeShortcutBindings = [
+  ['font-size-inc-shortcut', 'font-size-inc-shortcut-error', 'increase'],
+  ['font-size-dec-shortcut', 'font-size-dec-shortcut-error', 'decrease'],
+];
+for (const [inputId, errorId, direction] of fontSizeShortcutBindings) {
+  const input = document.getElementById(inputId);
+  const errorElement = document.getElementById(errorId);
+  if (!input) continue;
+  bindShortcutCapture(input, errorElement, (shortcut) =>
+    window.electronAPI.setFontSizeShortcut(direction, shortcut));
+  (async () => {
+    try {
+      const shortcuts = await window.electronAPI.getFontSizeShortcuts();
+      if (shortcuts && shortcuts[direction]) {
+        input.value = formatShortcut(shortcuts[direction]);
+      }
+    } catch (error) {
+      console.error(`[Settings] Could not load font-size shortcut (${direction}):`, error);
+    }
+  })();
+}
+
+loadFontSize();
 
 document.body.addEventListener('click', async () => {
   if (audioContext && audioContext.state === 'suspended') {
@@ -1687,16 +1800,20 @@ async function handleShortcutCaptureKey(payload) {
     }
   }
   if (keyName === ' ') keyName = 'Space';
-  // Only accept keys Electron can register: A-Z, 0-9, F1-F24, known specials.
+  // Only accept keys Electron can reliably register: A-Z, 0-9, F1-F24, and the
+  // named specials. Punctuation (e.g. "=", "-") is NOT a valid accelerator key
+  // in Electron and fails registration — reject it with clear feedback.
   const validSpecial = new Set([
     'Enter', 'Tab', 'Backspace', 'Escape', 'Delete', 'Insert',
     'Home', 'End', 'PageUp', 'PageDown', 'Space', 'Left', 'Right', 'Up', 'Down',
   ]);
   const validKeyName =
     keyName != null &&
-    (validSpecial.has(keyName) || /^[A-Z0-9]$/.test(keyName) || /^F([1-9]|1[0-9]|2[0-4])$/.test(keyName));
+    (validSpecial.has(keyName) ||
+      /^[A-Z0-9]$/.test(keyName) ||
+      /^F([1-9]|1[0-9]|2[0-4])$/.test(keyName));
   if (!validKeyName) {
-    field.error.textContent = 'Press a letter, number, or function key.';
+    field.error.textContent = 'Press a letter, number, or function key (with a modifier).';
     return;
   }
 

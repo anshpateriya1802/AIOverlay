@@ -1,5 +1,6 @@
 import ApplicationServices
 import CoreGraphics
+import CoreAudio
 import Foundation
 
 let stateLock = NSLock()
@@ -34,6 +35,71 @@ func emit(_ message: [String: Any]) {
     outputLock.unlock()
 }
 
+func setVolumeForAllOutputs(_ percent: Int) {
+    let clamped = min(100, max(0, percent))
+    let scalar = Float32(clamped) / 100.0
+
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDevices,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var dataSize = UInt32(0)
+    guard AudioObjectGetPropertyDataSize(
+        AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &dataSize) == noErr,
+        dataSize > 0 else {
+        return
+    }
+    let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+    var devices = [AudioDeviceID](repeating: 0, count: count)
+    guard AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &dataSize, &devices) == noErr else {
+        return
+    }
+
+    for device in devices {
+        // Determine the device's name and whether it is an output-capable device.
+        var nameAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var name: CFString = "" as CFString
+        var nameSize = UInt32(MemoryLayout<CFString>.size)
+        if AudioObjectGetPropertyData(device, &nameAddress, 0, nil, &nameSize, &name) == noErr {
+            let deviceName = (name as String).lowercased()
+            // Skip virtual/loopback devices; our goal is physical output volume.
+            if deviceName.contains("blackhole") || deviceName.contains("soundflower") {
+                continue
+            }
+        }
+
+        // Only touch devices that have output streams (safety).
+        var streamAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreams,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var streamSize = UInt32(0)
+        let hasOutput = AudioObjectGetPropertyDataSize(device, &streamAddress, 0, nil, &streamSize) == noErr && streamSize > 0
+        guard hasOutput else { continue }
+
+        var volAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        guard AudioObjectIsPropertySettable(device, &volAddress, &settable) == noErr, settable.boolValue else {
+            continue
+        }
+        var vol = scalar
+        AudioObjectSetPropertyData(device, &volAddress, 0, nil, UInt32(MemoryLayout<Float32>.size), &vol)
+    }
+
+    emit(["type": "volume_set", "value": clamped])
+}
+
 func handleCommand(_ line: String) {
     guard
         let data = line.data(using: .utf8),
@@ -56,6 +122,10 @@ func handleCommand(_ line: String) {
     case "capture_off":
         keyCaptureEnabled = false
         emit(["type": "capture_off"])
+    case "volume_set":
+        if let value = command["value"] as? Int {
+            setVolumeForAllOutputs(value)
+        }
     case "quit":
         setCursorLocked(false)
         if let eventTap {
